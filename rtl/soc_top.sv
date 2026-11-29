@@ -71,10 +71,15 @@ module soc_top #(
     );
   end
 
-  mem #(.BASE(BASE)) u_mem (
-    .clk(clk),
-    .iaddr(imem_addr), .irdata(imem_rdata),
-    .daddr(dmem_addr), .dbe(dmem_be), .dwdata(dmem_wdata), .drdata(dmem_rdata)
+  // The memory now has ready signals; the core does not wait on them yet (next step), so the latency is fixed at 0
+  /* verilator lint_off UNUSEDSIGNAL */
+  logic imem_ready, dmem_ready;
+  /* verilator lint_on UNUSEDSIGNAL */
+
+  mem #(.BASE(BASE), .LATENCY(0)) u_mem (
+    .clk(clk), .rst(rst),
+    .iaddr(imem_addr), .irdata(imem_rdata), .iready(imem_ready),
+    .dreq(1'b0), .daddr(dmem_addr), .dbe(dmem_be), .dwdata(dmem_wdata), .drdata(dmem_rdata), .dready(dmem_ready)
   );
 
 endmodule
