@@ -64,21 +64,31 @@ static void run_op(int f3, uint32_t a, uint32_t b, uint32_t want, std::mt19937& 
   expect("idle before start: busy", dut->busy, 0, f3, a, b);
 
   const int iter = (f3 & 4) ? ITER_DIV : ITER_MUL;
-  int edges = 0;
-  while (edges < iter + 4) {
-    edge(); edges++;
+  int enabled = 0;                         // clock edges with the unit enabled: frozen edges (en = 0) do not count
+  while (enabled < iter + 4) {
+    dut->en = (enabled == 0) || (rng() % 4 != 0);    // the first edge accepts the operation; later ones may freeze
+    edge();
+    enabled += dut->en;
     dut->start = hold_start;
     if (dut->done) break;
     expect("busy while working", dut->busy, 1, f3, a, b);
     garbage(rng);
   }
-  expect("edges from start to done", edges, iter + 1, f3, a, b);
+  expect("enabled edges from start to done", enabled, iter + 1, f3, a, b);
 
   garbage(rng);                            // in the done cycle the result must not depend on the inputs
   expect("done", dut->done, 1, f3, a, b);
   expect("busy in the done cycle", dut->busy, 1, f3, a, b);
   expect("result", dut->result, want, f3, a, b);
 
+  for (int k = rng() % 3; k > 0; k--) {    // the pipeline may stall in the done cycle: the unit must hold its result
+    dut->en = 0;
+    garbage(rng);
+    edge();
+    expect("frozen in the done cycle: still done", dut->done, 1, f3, a, b);
+    expect("frozen in the done cycle: result held", dut->result, want, f3, a, b);
+  }
+  dut->en = 1;
   edge();                                  // the done cycle ends; a held start is ignored in it
   expect("idle after done: done", dut->done, 0, f3, a, b);
   expect("idle after done: busy", dut->busy, 0, f3, a, b);
@@ -137,7 +147,7 @@ static uint32_t pick(std::mt19937& rng) {
 int main(int argc, char** argv) {
   Verilated::commandArgs(argc, argv);
   dut = new Vmuldiv;
-  dut->clk = 0; dut->rst = 1; dut->start = 0; dut->funct3 = 0; dut->a = 0; dut->b = 0;
+  dut->clk = 0; dut->rst = 1; dut->en = 1; dut->start = 0; dut->funct3 = 0; dut->a = 0; dut->b = 0;
   edge(); edge();
   dut->rst = 0;
   dut->eval();

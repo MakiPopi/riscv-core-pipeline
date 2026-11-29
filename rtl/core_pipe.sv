@@ -296,6 +296,7 @@ module core_pipe
 
   muldiv #(.MUL_BITS(MUL_BITS), .DIV_BITS(DIV_BITS)) u_muldiv (
     .clk(clk), .rst(rst),
+    .en(1'b1),                          // the memory wait that freezes the unit comes in the next step
     .start(id_ex.valid && id_ex.is_muldiv),
     .funct3(id_ex.funct3), .a(fwd_rs1), .b(fwd_rs2),
     .busy(md_busy), .done(md_done), .result(md_result)
