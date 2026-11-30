@@ -246,3 +246,20 @@ FUZZ_M ?=
 # uses the multiply/divide instructions instead of calling library routines (which are not linked)
 ARCH ?= rv32i
 $(BUILD)/prog/%_m.elf: ARCH := rv32im
+
+# ---- Memory with latency: unit test for LATENCY = 1, 3, 5 ----
+MEMLAT_CFGS := 1 3 5
+
+.PHONY: memlat
+memlat:
+> @for l in $(MEMLAT_CFGS); do \
+>   d=$(BUILD)/memlat_$$l; mkdir -p $$d; \
+>   echo "== memlat latency=$$l =="; \
+>   $(VERILATOR) $(VFLAGS) --top-module mem -GLATENCY=$$l --Mdir $$d -o memlat_tb \
+>     -CFLAGS "-DLATENCY=$$l" rtl/mem.sv tb/memlat_tb.cpp > $$d/build.log 2>&1 \
+>     || { cat $$d/build.log; exit 1; }; \
+>   grep '%Warning' $$d/build.log || true; \
+>   ./$$d/memlat_tb || exit 1; \
+> done
+
+test: memlat
