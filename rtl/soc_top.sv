@@ -28,7 +28,9 @@ module soc_top #(
   output logic        trap,
   output logic        perf_stall,
   output logic        perf_flush,
-  output logic        perf_mdstall
+  output logic        perf_mdstall,
+  output logic        perf_bubble,         // the write-back slot is a bubble, and why (see core_pipe)
+  output logic [2:0]  perf_cause
 );
 
   // Memory starts here, and so does the PC after reset (Spike's default layout)
@@ -54,7 +56,8 @@ module soc_top #(
       .ret_mem_re(ret_mem_re), .ret_mem_we(ret_mem_we),
       .ret_mem_addr(ret_mem_addr), .ret_mem_data(ret_mem_data),
       .trap(trap),
-      .perf_stall(perf_stall), .perf_flush(perf_flush), .perf_mdstall(perf_mdstall)
+      .perf_stall(perf_stall), .perf_flush(perf_flush), .perf_mdstall(perf_mdstall),
+      .perf_bubble(perf_bubble), .perf_cause(perf_cause)
     );
   end else begin : g_single
     core #(.RESET_PC(BASE)) u_core (
@@ -69,6 +72,8 @@ module soc_top #(
       .trap(trap),
       .perf_stall(perf_stall), .perf_flush(perf_flush), .perf_mdstall(perf_mdstall)
     );
+    assign perf_bubble = 1'b0;           // the single-cycle core retires an instruction every cycle
+    assign perf_cause  = 3'd0;
   end
 
   // The memory now has ready signals; the core does not wait on them yet (next step), so the latency is fixed at 0

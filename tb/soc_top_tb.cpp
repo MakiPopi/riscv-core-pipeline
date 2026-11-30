@@ -33,13 +33,20 @@ static int finish(int status) {
   return status;
 }
 
-// Cycle accounting. 'other' is what stalls and flushes do not explain: the pipeline fill
-// (4 cycles for the 5-stage pipeline, 0 for the single-cycle core).
-static void print_perf(long cycles, long retired, long stalls, long flushes, long mdstalls) {
-  long other = cycles - retired - stalls - 2 * flushes - mdstalls;
-  printf("PERF: cycles=%ld instructions=%ld IPC=%.3f | load-use stalls=%ld, "
-         "taken-branch/jump flushes=%ld (2 cycles each), mul/div stalls=%ld, other=%ld\n",
-         cycles, retired, (double)retired / cycles, stalls, flushes, mdstalls, other);
+// Cycle accounting: every cycle either retires an instruction or leaves a bubble in write-back, and every bubble
+// carries the reason it was created (0 fill, 1 load-use, 2 flush, 3 mul/div, 4 ifetch wait, 5 data wait).
+static void print_perf(long cycles, long retired, long stalls, long flushes, long mdstalls, const long* bub) {
+  long accounted = 0;
+  for (int i = 0; i < 8; i++) accounted += bub[i];
+  long unaccounted = cycles - retired - accounted;
+  // Independent check: the bubble tags must agree with the event counters, as long as nothing waits for memory
+  // (a flush that finds an empty slot does not lose an extra cycle, so with waits the two may differ)
+  const char* cross = (bub[4] || bub[5]) ? "n/a"
+                    : (bub[1] == stalls && bub[2] == 2 * flushes && bub[3] == mdstalls) ? "OK" : "MISMATCH";
+  printf("PERF: cycles=%ld instructions=%ld IPC=%.3f | lost cycles: load-use=%ld, flush=%ld (redirects=%ld), "
+         "mul/div=%ld, ifetch-wait=%ld, data-wait=%ld, fill=%ld, unaccounted=%ld, crosscheck=%s\n",
+         cycles, retired, (double)retired / cycles, bub[1], bub[2], flushes, bub[3], bub[4], bub[5], bub[0],
+         unaccounted, cross);
 }
 
 // One trace line per retired instruction:
@@ -78,6 +85,7 @@ int main(int argc, char** argv) {
   dut->eval();
 
   long retired = 0, stalls = 0, flushes = 0, mdstalls = 0;
+  long bub[8] = {0};     // write-back bubbles by cause
   for (long cycle = 0; cycle < max_cycles; cycle++) {
     // The outputs now describe the instruction at the current PC. Read them,
     // THEN clock, because the clock edge moves on to the next instruction.
@@ -92,7 +100,7 @@ int main(int argc, char** argv) {
       if (dut->ret_mem_we && dut->ret_mem_addr == EXIT_ADDR) {
         uint32_t code = dut->ret_mem_data;
         printf("EXIT: code=%u (0x%x) after %ld instructions\n", code, code, retired);
-        print_perf(cycle + 1, retired, stalls, flushes, mdstalls);
+        print_perf(cycle + 1, retired, stalls, flushes, mdstalls, bub);
         if (has_expect) {
           if ((long)code != expect) {
             printf("FAIL: expected %ld\n", expect);
@@ -106,6 +114,7 @@ int main(int argc, char** argv) {
     if (dut->perf_stall) stalls++;
     if (dut->perf_flush) flushes++;
     if (dut->perf_mdstall) mdstalls++;
+    if (dut->perf_bubble) bub[dut->perf_cause & 7]++;
     tick();
   }
 

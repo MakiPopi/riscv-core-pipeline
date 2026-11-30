@@ -49,7 +49,11 @@ module core_pipe
   // Performance events, counted by the harness
   output logic        perf_stall,     // this cycle is a load-use stall
   output logic        perf_flush,     // a misprediction redirects the PC (2 cycles lost)
-  output logic        perf_mdstall    // this cycle EX is held by a multiply/divide
+  output logic        perf_mdstall,   // this cycle EX is held by a multiply/divide
+
+  // The slot in write-back holds a bubble this cycle, and the reason it was created
+  output logic        perf_bubble,
+  output logic [2:0]  perf_cause
 );
 
   // ---- Pipeline registers ----
@@ -64,6 +68,12 @@ module core_pipe
   logic          ifid_pred_taken, idex_pred_taken;
   logic [31:2]   ifid_pred_target, idex_pred_target;
   logic [HW-1:0] ifid_bp_hist, idex_bp_hist;
+
+  // Lost-cycle accounting: why each bubble in the pipeline was created. The cause travels with the bubble to
+  // write-back, where it is counted; a slot that holds a valid instruction ignores it. A bubble that is killed
+  // again (a flush of an empty slot) keeps its original cause.
+  localparam logic [2:0] C_FILL = 3'd0, C_LOADUSE = 3'd1, C_FLUSH = 3'd2, C_MDHOLD = 3'd3;
+  logic [2:0]    c_ifid, c_idex, c_exmem, c_memwb;
 
   // Signals that cross stage boundaries
   logic          redirect;              // EX: the fetched path was wrong, restart from redirect_target
@@ -147,11 +157,13 @@ module core_pipe
       ifid_pred_taken  <= 1'b0;
       ifid_pred_target <= '0;
       ifid_bp_hist     <= '0;
+      c_ifid           <= rst ? C_FILL : C_FLUSH;   // a valid fetch is killed (or the reset fill)
     end else if (!stall && !ex_hold) begin // on a stall or a hold IF/ID keeps its value and the PC holds
       if_id            <= '{valid: 1'b1, pc: pc, inst: imem_rdata};
       ifid_pred_taken  <= pred_taken;
       ifid_pred_target <= pred_target;
       ifid_bp_hist     <= bp_hist;
+      c_ifid           <= C_FILL;                   // (valid: the cause is ignored)
     end
   end
 
@@ -233,11 +245,15 @@ module core_pipe
       idex_pred_taken  <= 1'b0;
       idex_pred_target <= '0;
       idex_bp_hist     <= '0;
+      // a valid instruction killed by a flush or delayed by a stall leaves a bubble with that cause;
+      // a slot that was already empty keeps its cause
+      c_idex           <= rst ? C_FILL : redirect ? (if_id.valid ? C_FLUSH : c_ifid) : C_LOADUSE;
     end else if (!ex_hold) begin           // while EX is held, ID/EX keeps its value
       id_ex            <= id_next;
       idex_pred_taken  <= ifid_pred_taken;
       idex_pred_target <= ifid_pred_target;
       idex_bp_hist     <= ifid_bp_hist;
+      c_idex           <= if_id.valid ? C_FILL : c_ifid;
     end
   end
 
@@ -360,6 +376,7 @@ module core_pipe
   always_ff @(posedge clk) begin
     if (rst || ex_hold) ex_mem <= '0;      // a held EX sends a bubble to MEM
     else                ex_mem <= ex_next;
+    c_exmem <= rst ? C_FILL : ex_hold ? C_MDHOLD : id_ex.valid ? C_FILL : c_idex;
   end
 
   // ===================== MEM: data memory access =====================
@@ -402,6 +419,7 @@ module core_pipe
   always_ff @(posedge clk) begin
     if (rst) mem_wb <= '0;
     else     mem_wb <= mem_next;
+    c_memwb <= rst ? C_FILL : ex_mem.valid ? C_FILL : c_exmem;
   end
 
   // ===================== WB: write back and retire =====================
@@ -431,5 +449,7 @@ module core_pipe
   assign perf_stall = stall;
   assign perf_flush = redirect;
   assign perf_mdstall = ex_hold;
+  assign perf_bubble  = !mem_wb.valid;
+  assign perf_cause   = c_memwb;
 
 endmodule
