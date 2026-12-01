@@ -68,7 +68,7 @@ int main(int argc, char** argv) {
   Verilated::commandArgs(argc, argv);   // must come before the model is created: memory reads +hex=
   dut = new Vsoc_top;
 
-  long max_cycles = 1000000, expect = 0;
+  long max_cycles = 20000000, expect = 0;
   plusarg(argc, argv, "+maxcycles=", max_cycles);
   bool has_expect = plusarg(argc, argv, "+expect=", expect);
   bool trace = true;

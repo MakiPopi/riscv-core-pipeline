@@ -47,7 +47,7 @@ SOC_BIN := $(BUILD)/soc_top/soc_top_tb
 
 soc:
 > @mkdir -p $(BUILD)/soc_top
-> @$(VERILATOR) $(VFLAGS) --top-module soc_top -GPIPELINED=$(PIPELINED) -GBP_ENABLE=$(BP_ENABLE) -GBP_INDEX_BITS=$(BP_INDEX) -GBP_HIST_BITS=$(BP_HIST) -GBTB_INDEX_BITS=$(BTB_BITS) -GRAS_ENABLE=$(RAS) -GRAS_DEPTH_LOG2=$(RAS_DEPTH) -GMUL_BITS=$(MUL_BITS) -GDIV_BITS=$(DIV_BITS) --Mdir $(BUILD)/soc_top -o soc_top_tb \
+> @$(VERILATOR) $(VFLAGS) --top-module soc_top -GPIPELINED=$(PIPELINED) -GBP_ENABLE=$(BP_ENABLE) -GBP_INDEX_BITS=$(BP_INDEX) -GBP_HIST_BITS=$(BP_HIST) -GBTB_INDEX_BITS=$(BTB_BITS) -GRAS_ENABLE=$(RAS) -GRAS_DEPTH_LOG2=$(RAS_DEPTH) -GMUL_BITS=$(MUL_BITS) -GDIV_BITS=$(DIV_BITS) -GMEM_LATENCY=$(MEM_LATENCY) --Mdir $(BUILD)/soc_top -o soc_top_tb \
 >     $(SOC_RTL) tb/soc_top_tb.cpp > $(BUILD)/soc_top/build.log 2>&1 \
 >     || (cat $(BUILD)/soc_top/build.log; exit 1)
 > @grep '%Warning' $(BUILD)/soc_top/build.log || true
@@ -263,3 +263,15 @@ memlat:
 > done
 
 test: memlat
+
+# Extra cycles per memory access seen by the pipeline (the single-cycle core always uses 0): make perf MEM_LATENCY=3
+MEM_LATENCY ?= 0
+
+# Functional and accounting check of every program at latencies 1, 3 and 5
+.PHONY: waitcheck
+waitcheck:
+> @for l in 1 3 5; do \
+>   echo "== MEM_LATENCY=$$l =="; \
+>   $(MAKE) -s programs MEM_LATENCY=$$l > /dev/null 2>&1 || { echo "programs failed at latency $$l"; exit 1; }; \
+>   python3 scripts/check_wait.py $$l $(PROGRAMS) || exit 1; \
+> done

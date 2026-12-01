@@ -1,6 +1,6 @@
 module soc_top #(
   parameter int PIPELINED = 0,         // 0: single-cycle core, 1: 5-stage pipeline
-  // Branch handling of the pipeline (ignored by the single-cycle core)
+  // Settings of the pipeline (ignored by the single-cycle core)
   /* verilator lint_off UNUSEDPARAM */
   parameter int BP_ENABLE      = 1,
   parameter int BP_INDEX_BITS  = 10,
@@ -9,7 +9,8 @@ module soc_top #(
   parameter int RAS_ENABLE     = 1,
   parameter int RAS_DEPTH_LOG2 = 3,
   parameter int MUL_BITS       = 4,
-  parameter int DIV_BITS       = 2
+  parameter int DIV_BITS       = 2,
+  parameter int MEM_LATENCY    = 0     // extra cycles per memory access
   /* verilator lint_on UNUSEDPARAM */
 ) (
   input  logic        clk,
@@ -35,10 +36,16 @@ module soc_top #(
 
   // Memory starts here, and so does the PC after reset (Spike's default layout)
   localparam logic [31:0] BASE = 32'h8000_0000;
+  // The single-cycle core cannot wait for memory, so it always runs with latency 0
+  localparam int LAT = (PIPELINED != 0) ? MEM_LATENCY : 0;
 
   logic [31:2] imem_addr, dmem_addr;
   logic [31:0] imem_rdata, dmem_wdata, dmem_rdata;
   logic [3:0]  dmem_be;
+  /* verilator lint_off UNUSEDSIGNAL */
+  logic        imem_ready, dmem_ready;     // unused by the single-cycle core
+  /* verilator lint_on UNUSEDSIGNAL */
+  logic        dmem_req;
 
   if (PIPELINED != 0) begin : g_pipe
     core_pipe #(
@@ -48,9 +55,9 @@ module soc_top #(
       .MUL_BITS(MUL_BITS), .DIV_BITS(DIV_BITS)
     ) u_core (
       .clk(clk), .rst(rst),
-      .imem_addr(imem_addr), .imem_rdata(imem_rdata),
-      .dmem_addr(dmem_addr), .dmem_be(dmem_be),
-      .dmem_wdata(dmem_wdata), .dmem_rdata(dmem_rdata),
+      .imem_addr(imem_addr), .imem_rdata(imem_rdata), .imem_ready(imem_ready),
+      .dmem_req(dmem_req), .dmem_addr(dmem_addr), .dmem_be(dmem_be),
+      .dmem_wdata(dmem_wdata), .dmem_rdata(dmem_rdata), .dmem_ready(dmem_ready),
       .ret_valid(ret_valid), .ret_pc(ret_pc), .ret_inst(ret_inst),
       .ret_rd(ret_rd), .ret_rd_data(ret_rd_data),
       .ret_mem_re(ret_mem_re), .ret_mem_we(ret_mem_we),
@@ -72,19 +79,16 @@ module soc_top #(
       .trap(trap),
       .perf_stall(perf_stall), .perf_flush(perf_flush), .perf_mdstall(perf_mdstall)
     );
-    assign perf_bubble = 1'b0;           // the single-cycle core retires an instruction every cycle
+    assign dmem_req    = 1'b0;           // the single-cycle core never waits
+    assign perf_bubble = 1'b0;           // and retires an instruction every cycle
     assign perf_cause  = 3'd0;
   end
 
-  // The memory now has ready signals; the core does not wait on them yet (next step), so the latency is fixed at 0
-  /* verilator lint_off UNUSEDSIGNAL */
-  logic imem_ready, dmem_ready;
-  /* verilator lint_on UNUSEDSIGNAL */
-
-  mem #(.BASE(BASE), .LATENCY(0)) u_mem (
+  mem #(.BASE(BASE), .LATENCY(LAT)) u_mem (
     .clk(clk), .rst(rst),
     .iaddr(imem_addr), .irdata(imem_rdata), .iready(imem_ready),
-    .dreq(1'b0), .daddr(dmem_addr), .dbe(dmem_be), .dwdata(dmem_wdata), .drdata(dmem_rdata), .dready(dmem_ready)
+    .dreq(dmem_req), .daddr(dmem_addr), .dbe(dmem_be), .dwdata(dmem_wdata), .drdata(dmem_rdata),
+    .dready(dmem_ready)
   );
 
 endmodule
