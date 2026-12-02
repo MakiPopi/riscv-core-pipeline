@@ -1,15 +1,17 @@
 module mem #(
-  parameter int          WORDS   = 16384,         // size in 32-bit words (power of two): 64 KiB
-  parameter logic [31:0] BASE    = 32'h8000_0000, // byte address of the first word
-  parameter int          LATENCY = 0              // extra cycles per access (0: the data is there in the same cycle)
+  parameter int          WORDS    = 16384,         // size in 32-bit words (power of two): 64 KiB
+  parameter logic [31:0] BASE     = 32'h8000_0000, // byte address of the first word
+  parameter int          LATENCY  = 0,             // extra cycles per access, for both ports unless set below
+  parameter int          ILATENCY = LATENCY,       // extra cycles per instruction fetch (0: ready in the same cycle)
+  parameter int          DLATENCY = LATENCY        // extra cycles per data access (0: ready in the same cycle)
 ) (
   input  logic        clk,
   /* verilator lint_off UNUSEDSIGNAL */
-  input  logic        rst,         // only used when LATENCY > 0
+  input  logic        rst,         // only used when a latency is not 0
   /* verilator lint_on UNUSEDSIGNAL */
 
   // Instruction port: read only. Word address (byte address >> 2), presented every cycle.
-  // iready: irdata is valid. With LATENCY > 0 it goes high once the same address has been presented for LATENCY
+  // iready: irdata is valid. With ILATENCY > 0 it goes high once the same address has been presented for ILATENCY
   // cycles, and stays high while the address stays the same.
   input  logic [31:2] iaddr,
   output logic [31:0] irdata,
@@ -19,7 +21,7 @@ module mem #(
   // dreq must be held (with the same address, byte enables and data) until dready. The access completes in the
   // cycle in which dready is high: the read data is valid then, and a write happens at the end of that cycle.
   /* verilator lint_off UNUSEDSIGNAL */
-  input  logic        dreq,        // only used when LATENCY > 0
+  input  logic        dreq,        // only used when DLATENCY > 0
   /* verilator lint_on UNUSEDSIGNAL */
   input  logic [31:2] daddr,
   input  logic [3:0]  dbe,         // one bit per byte lane; 0 means no write
@@ -45,19 +47,19 @@ module mem #(
   assign irdata = i_ok ? words[ioff[AW+1:2]] : 32'b0;
   assign drdata = d_ok ? words[doff[AW+1:2]] : 32'b0;
 
-  if (LATENCY == 0) begin : g_nowait
+  // ---- Instruction port timing ----
+  if (ILATENCY == 0) begin : g_inowait
     assign iready = 1'b1;
-    assign dready = 1'b1;
-  end else begin : g_wait
-    localparam int CW = $clog2(LATENCY + 1);
+  end else begin : g_iwait
+    localparam int CW = $clog2(ILATENCY + 1);
 
-    // Instruction port: how many cycles the current address has been presented (saturating at LATENCY)
+    // How many cycles the current address has been presented (saturating at ILATENCY)
     logic [31:2]   ilast;
     logic          ivalid_q;
     logic [CW-1:0] icnt, i_eff;
 
     assign i_eff  = (ivalid_q && iaddr == ilast) ? icnt : '0;
-    assign iready = (i_eff == CW'(LATENCY));
+    assign iready = (i_eff == CW'(ILATENCY));
 
     always_ff @(posedge clk) begin
       if (rst) begin
@@ -68,13 +70,20 @@ module mem #(
         icnt     <= iready ? i_eff : i_eff + CW'(1);
       end
     end
+  end
 
-    // Data port: counted from the cycle dreq rises, or from the cycle after the previous access completed
+  // ---- Data port timing ----
+  if (DLATENCY == 0) begin : g_dnowait
+    assign dready = 1'b1;
+  end else begin : g_dwait
+    localparam int CW = $clog2(DLATENCY + 1);
+
+    // Counted from the cycle dreq rises, or from the cycle after the previous access completed
     logic          dbusy_q;
     logic [CW-1:0] dcnt, d_eff;
 
     assign d_eff  = (dreq && dbusy_q) ? dcnt : '0;
-    assign dready = dreq && (d_eff == CW'(LATENCY));
+    assign dready = dreq && (d_eff == CW'(DLATENCY));
 
     always_ff @(posedge clk) begin
       if (rst) begin

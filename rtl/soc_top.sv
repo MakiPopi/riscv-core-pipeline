@@ -10,7 +10,8 @@ module soc_top #(
   parameter int RAS_DEPTH_LOG2 = 3,
   parameter int MUL_BITS       = 4,
   parameter int DIV_BITS       = 2,
-  parameter int MEM_LATENCY    = 0     // extra cycles per memory access
+  parameter int IMEM_LATENCY   = 0,    // extra cycles per instruction fetch
+  parameter int DMEM_LATENCY   = 0     // extra cycles per data access
   /* verilator lint_on UNUSEDPARAM */
 ) (
   input  logic        clk,
@@ -37,7 +38,8 @@ module soc_top #(
   // Memory starts here, and so does the PC after reset (Spike's default layout)
   localparam logic [31:0] BASE = 32'h8000_0000;
   // The single-cycle core cannot wait for memory, so it always runs with latency 0
-  localparam int LAT = (PIPELINED != 0) ? MEM_LATENCY : 0;
+  localparam int ILAT = (PIPELINED != 0) ? IMEM_LATENCY : 0;
+  localparam int DLAT = (PIPELINED != 0) ? DMEM_LATENCY : 0;
 
   logic [31:2] imem_addr, dmem_addr;
   logic [31:0] imem_rdata, dmem_wdata, dmem_rdata;
@@ -84,7 +86,7 @@ module soc_top #(
     assign perf_cause  = 3'd0;
   end
 
-  mem #(.BASE(BASE), .LATENCY(LAT)) u_mem (
+  mem #(.BASE(BASE), .ILATENCY(ILAT), .DLATENCY(DLAT)) u_mem (
     .clk(clk), .rst(rst),
     .iaddr(imem_addr), .irdata(imem_rdata), .iready(imem_ready),
     .dreq(dmem_req), .daddr(dmem_addr), .dbe(dmem_be), .dwdata(dmem_wdata), .drdata(dmem_rdata),
