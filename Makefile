@@ -1,90 +1,151 @@
+# riscv-core-pipeline: unit tests, programs, Spike co-simulation, fuzzing and performance runs.
+# `make help` lists the targets. The configuration variables can be overridden on the command line, for example:
+#   make perf PRED=bimodal MEM_LATENCY=3
 .RECIPEPREFIX := >
+.DEFAULT_GOAL := test
 
+BUILD     := build
 VERILATOR := verilator
 VFLAGS    := --cc --exe --build -Wall
-BUILD     := build
+UNIT      := scripts/unit.sh
 
-# Modules that have a unit testbench: tb/<name>_tb.cpp
-MODULES := alu regfile decoder branch_cmp lsu mem
+# ------------------------------------------------------------------ configuration
+# pipe | single: the core the SoC simulation uses
+CORE ?= pipe
+# gshare (1024 counters, 10 history bits) | bimodal (256 counters) | none (predict not taken, no BTB)
+PRED ?= gshare
+# return-address stack (1 = on), log2 of its entries, log2 of the BTB entries
+RAS       ?= 1
+RAS_DEPTH ?= 3
+BTB_BITS  ?= 6
+# multiply/divide unit: result bits per cycle (each must divide 32)
+MUL_BITS ?= 4
+DIV_BITS ?= 2
+# extra cycles per memory access; instruction fetch and data access can also be set separately
+# (the single-cycle core always runs with 0)
+MEM_LATENCY  ?= 0
+IMEM_LATENCY ?= $(MEM_LATENCY)
+DMEM_LATENCY ?= $(MEM_LATENCY)
 
-# RTL files each module needs (packages must come before the files that import them)
-RTL_alu     := rtl/alu_pkg.sv rtl/alu.sv
-RTL_regfile := rtl/regfile.sv
-RTL_decoder := rtl/alu_pkg.sv rtl/decode_pkg.sv rtl/decoder.sv
-RTL_branch_cmp := rtl/branch_cmp.sv
-RTL_lsu := rtl/lsu.sv
-RTL_mem := rtl/mem.sv
+PIPELINED := $(if $(filter pipe,$(CORE)),1,0)
+BP_ENABLE := $(if $(filter none,$(PRED)),0,1)
+BP_INDEX  := $(if $(filter bimodal,$(PRED)),8,10)
+BP_HIST   := $(if $(filter bimodal,$(PRED)),0,10)
 
-.PHONY: all test clean $(MODULES)
+SOC_PARAMS := -GPIPELINED=$(PIPELINED) -GBP_ENABLE=$(BP_ENABLE) -GBP_INDEX_BITS=$(BP_INDEX) \
+              -GBP_HIST_BITS=$(BP_HIST) -GBTB_INDEX_BITS=$(BTB_BITS) -GRAS_ENABLE=$(RAS) \
+              -GRAS_DEPTH_LOG2=$(RAS_DEPTH) -GMUL_BITS=$(MUL_BITS) -GDIV_BITS=$(DIV_BITS) \
+              -GIMEM_LATENCY=$(IMEM_LATENCY) -GDMEM_LATENCY=$(DMEM_LATENCY)
 
-all: test
+# ------------------------------------------------------------------ RTL file lists (packages first)
+PKGS     := rtl/alu_pkg.sv rtl/decode_pkg.sv rtl/pipe_pkg.sv
+DATAPATH := rtl/alu.sv rtl/decoder.sv rtl/regfile.sv rtl/branch_cmp.sv rtl/lsu.sv
+PREDICT  := rtl/bpred.sv rtl/btb.sv rtl/ras.sv
+CORE_RTL := rtl/alu_pkg.sv rtl/decode_pkg.sv $(DATAPATH) rtl/core.sv
+PIPE_RTL := $(PKGS) $(DATAPATH) $(PREDICT) rtl/muldiv.sv rtl/core_pipe.sv
+SOC_RTL  := $(PKGS) $(DATAPATH) $(PREDICT) rtl/muldiv.sv rtl/core.sv rtl/core_pipe.sv rtl/mem.sv rtl/soc_top.sv
 
-test: $(MODULES)
+# ------------------------------------------------------------------ unit tests (scripts/unit.sh)
+UNIT_TESTS := alu regfile decoder branch_cmp lsu mem bpred btb ras muldiv memlat
 
-$(MODULES):
-> @echo "== $@ =="
-> @mkdir -p $(BUILD)/$@
-> @$(VERILATOR) $(VFLAGS) --top-module $@ --Mdir $(BUILD)/$@ -o $@_tb \
->     $(RTL_$@) tb/$@_tb.cpp > $(BUILD)/$@/build.log 2>&1 \
->     || (cat $(BUILD)/$@/build.log; exit 1)
-> @grep '%Warning' $(BUILD)/$@/build.log || true
-> @./$(BUILD)/$@/$@_tb
+test: $(UNIT_TESTS)
 
-clean:
-> rm -rf $(BUILD)
+alu:
+> @$(UNIT) alu alu tb/alu_tb.cpp "rtl/alu_pkg.sv rtl/alu.sv"
+regfile:
+> @$(UNIT) regfile regfile tb/regfile_tb.cpp rtl/regfile.sv
+decoder:
+> @$(UNIT) decoder decoder tb/decoder_tb.cpp "rtl/alu_pkg.sv rtl/decode_pkg.sv rtl/decoder.sv"
+branch_cmp:
+> @$(UNIT) branch_cmp branch_cmp tb/branch_cmp_tb.cpp rtl/branch_cmp.sv
+lsu:
+> @$(UNIT) lsu lsu tb/lsu_tb.cpp rtl/lsu.sv
+mem:
+> @$(UNIT) mem mem tb/mem_tb.cpp rtl/mem.sv
+bpred:
+> @for c in "INDEX_BITS=4 HIST_BITS=0" "INDEX_BITS=6 HIST_BITS=3" "INDEX_BITS=10 HIST_BITS=10"; do \
+>   $(UNIT) bpred bpred tb/bpred_tb.cpp rtl/bpred.sv $$c || exit 1; done
+btb:
+> @for c in "INDEX_BITS=2" "INDEX_BITS=6"; do \
+>   $(UNIT) btb btb tb/btb_tb.cpp rtl/btb.sv $$c || exit 1; done
+ras:
+> @for c in "DEPTH_LOG2=1" "DEPTH_LOG2=3"; do \
+>   $(UNIT) ras ras tb/ras_tb.cpp rtl/ras.sv $$c || exit 1; done
+muldiv:
+> @for c in "MUL_BITS=1 DIV_BITS=1" "MUL_BITS=4 DIV_BITS=2" "MUL_BITS=32 DIV_BITS=8"; do \
+>   $(UNIT) muldiv muldiv tb/muldiv_tb.cpp rtl/muldiv.sv $$c || exit 1; done
+memlat:
+> @for c in "LATENCY=1" "LATENCY=3" "LATENCY=5"; do \
+>   $(UNIT) memlat mem tb/memlat_tb.cpp rtl/mem.sv $$c || exit 1; done
 
-CORE_RTL := rtl/alu_pkg.sv rtl/decode_pkg.sv rtl/alu.sv rtl/decoder.sv rtl/regfile.sv \
-            rtl/branch_cmp.sv rtl/lsu.sv rtl/core.sv
-
-.PHONY: lint
 lint:
 > $(VERILATOR) --lint-only -Wall --top-module core $(CORE_RTL)
+lint-pipe:
+> $(VERILATOR) --lint-only -Wall --top-module core_pipe $(PIPE_RTL)
 
-SOC_RTL := $(CORE_RTL) rtl/pipe_pkg.sv rtl/bpred.sv rtl/btb.sv rtl/ras.sv rtl/muldiv.sv rtl/core_pipe.sv rtl/mem.sv rtl/soc_top.sv
+# ------------------------------------------------------------------ the SoC simulation
 SOC_BIN := $(BUILD)/soc_top/soc_top_tb
 
-.PHONY: soc run-first
-
+# Always rebuilt: the configuration may have changed since the last run
 soc:
 > @mkdir -p $(BUILD)/soc_top
-> @$(VERILATOR) $(VFLAGS) --top-module soc_top -GPIPELINED=$(PIPELINED) -GBP_ENABLE=$(BP_ENABLE) -GBP_INDEX_BITS=$(BP_INDEX) -GBP_HIST_BITS=$(BP_HIST) -GBTB_INDEX_BITS=$(BTB_BITS) -GRAS_ENABLE=$(RAS) -GRAS_DEPTH_LOG2=$(RAS_DEPTH) -GMUL_BITS=$(MUL_BITS) -GDIV_BITS=$(DIV_BITS) --Mdir $(BUILD)/soc_top -o soc_top_tb \
+> @$(VERILATOR) $(VFLAGS) --top-module soc_top $(SOC_PARAMS) --Mdir $(BUILD)/soc_top -o soc_top_tb \
 >     $(SOC_RTL) tb/soc_top_tb.cpp > $(BUILD)/soc_top/build.log 2>&1 \
 >     || (cat $(BUILD)/soc_top/build.log; exit 1)
 > @grep '%Warning' $(BUILD)/soc_top/build.log || true
 
-run-first: soc
-> ./$(SOC_BIN) +hex=sw/first_loop.mem +expect=15
-
-# ---- Building programs from assembly ----
+# ------------------------------------------------------------------ building programs
 RVAS := riscv64-unknown-elf-as
 RVLD := riscv64-unknown-elf-ld
 RVOC := riscv64-unknown-elf-objcopy
-RVFLAGS := -march=rv32im -mabi=ilp32
+RVCC := riscv64-unknown-elf-gcc
+RV_ASFLAGS := -march=rv32im -mabi=ilp32
+RV_LDFLAGS := --no-warn-rwx-segments -m elf32lriscv -T sw/link.ld
+# C programs are built for rv32i; those whose name ends in _m for rv32im (the compiler then emits mul/div/rem
+# instead of library calls, which are not linked)
+ARCH ?= rv32i
+RV_CFLAGS = -O2 -Wall -Wextra -march=$(ARCH) -mabi=ilp32 -ffreestanding -fno-builtin \
+            -fno-tree-loop-distribute-patterns -mno-relax -msmall-data-limit=0
+$(BUILD)/prog/%_m.elf: ARCH := rv32im
 
+# assembly programs: sw/<name>.S
 $(BUILD)/prog/%.elf: sw/%.S sw/link.ld sw/test_macros.inc
 > @mkdir -p $(BUILD)/prog
-> $(RVAS) $(RVFLAGS) $< -o $(BUILD)/prog/$*.o
-> $(RVLD) --no-warn-rwx-segments -m elf32lriscv -T sw/link.ld -o $@ $(BUILD)/prog/$*.o
+> $(RVAS) $(RV_ASFLAGS) $< -o $(BUILD)/prog/$*.o
+> $(RVLD) $(RV_LDFLAGS) -o $@ $(BUILD)/prog/$*.o
+
+# C programs: sw/<name>.c, linked with the startup code
+$(BUILD)/prog/%.elf: sw/%.c sw/crt0.S sw/link.ld
+> @mkdir -p $(BUILD)/prog
+> $(RVCC) $(RV_CFLAGS) -nostdlib -static -T sw/link.ld -Wl,--no-warn-rwx-segments -o $@ sw/crt0.S $<
+
+# random programs written by scripts/fuzz.py
+$(BUILD)/prog/fuzz_%.elf: $(BUILD)/fuzz/fuzz_%.S sw/link.ld
+> @mkdir -p $(BUILD)/prog
+> $(RVAS) $(RV_ASFLAGS) $< -o $(BUILD)/prog/fuzz_$*.o
+> $(RVLD) $(RV_LDFLAGS) -o $@ $(BUILD)/prog/fuzz_$*.o
 
 $(BUILD)/prog/%.mem: $(BUILD)/prog/%.elf scripts/bin2mem.py
 > $(RVOC) -O binary $< $(BUILD)/prog/$*.bin
 > python3 scripts/bin2mem.py $(BUILD)/prog/$*.bin $@
 
-# Usage: make run PROG=first_loop ARGS=+expect=15
-.PHONY: run
+# Keep intermediate files (.elf, .o, .bin) so they can be disassembled
+.SECONDARY:
+
+# ------------------------------------------------------------------ running programs
+PROGRAMS := first_loop test_alu test_branch test_jump test_mem bench_sort bench_sieve bench_calls bench_collatz \
+            bench_ras_stress test_muldiv bench_mix_m
+# programs whose exit code is not 0 when they pass
+EXPECT_first_loop := 15
+# the benchmark kernels (the offline predictor study)
+BENCHES := bench_sort bench_sieve bench_calls bench_collatz
+
+# make run PROG=test_alu [ARGS=+expect=0]: one program with a full trace
 run: soc $(BUILD)/prog/$(PROG).mem
 > ./$(SOC_BIN) +hex=$(BUILD)/prog/$(PROG).mem $(ARGS)
 
-# Keep intermediate files (.elf, .o, .bin) so we can disassemble them
-.SECONDARY:
-
-# ---- Run every test program: make programs ----
-PROGRAMS := first_loop test_alu test_branch test_jump test_mem bench_sort bench_sieve bench_calls bench_collatz bench_ras_stress test_muldiv bench_mix_m
-EXPECT_first_loop := 15
-
-.PHONY: programs
+# every program must exit with its expected code
 programs: $(PROGRAMS:%=prog-%)
-
 prog-%: soc $(BUILD)/prog/%.mem
 > @if out=$$(./$(SOC_BIN) +hex=$(BUILD)/prog/$*.mem +notrace +expect=$(or $(EXPECT_$*),0)); then \
 >     echo "PASS  $*"; \
@@ -92,157 +153,52 @@ prog-%: soc $(BUILD)/prog/%.mem
 >     echo "FAIL  $*"; echo "$$out"; exit 1; \
 >   fi
 
-# ---- Compare the core's trace with Spike: make cosim ----
-.PHONY: cosim
+# every retired instruction compared with Spike
 cosim: $(PROGRAMS:%=cosim-%)
-
 cosim-%: soc $(BUILD)/prog/%.mem
 > @python3 scripts/cosim.py $*
 
-# ---- Random programs: make fuzz [FUZZ_FIRST=1 FUZZ_COUNT=200 FUZZ_ITEMS=300] ----
+# random programs compared with Spike; FUZZ_M=m adds M-extension instructions
 FUZZ_FIRST ?= 1
 FUZZ_COUNT ?= 200
 FUZZ_ITEMS ?= 300
-
-# Generated programs live in build/fuzz/ (see scripts/fuzz.py)
-$(BUILD)/prog/fuzz_%.elf: $(BUILD)/fuzz/fuzz_%.S sw/link.ld
-> @mkdir -p $(BUILD)/prog
-> $(RVAS) $(RVFLAGS) $< -o $(BUILD)/prog/fuzz_$*.o
-> $(RVLD) --no-warn-rwx-segments -m elf32lriscv -T sw/link.ld -o $@ $(BUILD)/prog/fuzz_$*.o
-
-.PHONY: fuzz
+FUZZ_M     ?=
 fuzz:
 > python3 scripts/fuzz.py $(FUZZ_FIRST) $(FUZZ_COUNT) $(FUZZ_ITEMS) $(FUZZ_M)
 
-# ---- Which core the SoC simulation uses: make programs CORE=single  or  CORE=pipe ----
-# (Variables used inside recipes are expanded when the recipe runs, so defining them here is fine.)
-CORE ?= pipe
-PIPELINED := $(if $(filter pipe,$(CORE)),1,0)
-
-PIPE_RTL := rtl/alu_pkg.sv rtl/decode_pkg.sv rtl/pipe_pkg.sv rtl/alu.sv rtl/decoder.sv \
-            rtl/regfile.sv rtl/branch_cmp.sv rtl/lsu.sv rtl/bpred.sv rtl/btb.sv rtl/ras.sv rtl/muldiv.sv rtl/core_pipe.sv
-
-.PHONY: lint-pipe
-lint-pipe:
-> $(VERILATOR) --lint-only -Wall --top-module core_pipe $(PIPE_RTL)
-
-# ---- Performance numbers: make perf [CORE=single|pipe] ----
-.PHONY: perf
+# ------------------------------------------------------------------ measurements
+# cycles, IPC and where the lost cycles went
 perf: $(PROGRAMS:%=perf-%)
-
 perf-%: soc $(BUILD)/prog/%.mem
 > @printf '%-18s' $*; ./$(SOC_BIN) +hex=$(BUILD)/prog/$*.mem +notrace | sed -n 's/^PERF: //p'
 
-# ---- Compiled C programs: sw/<name>.c is linked with sw/crt0.S ----
-RVCC := riscv64-unknown-elf-gcc
-CFLAGS = -O2 -Wall -Wextra -march=$(ARCH) -mabi=ilp32 -ffreestanding -fno-builtin \
-          -fno-tree-loop-distribute-patterns -mno-relax -msmall-data-limit=0
-
-$(BUILD)/prog/%.elf: sw/%.c sw/crt0.S sw/link.ld
-> @mkdir -p $(BUILD)/prog
-> $(RVCC) $(CFLAGS) -nostdlib -static -T sw/link.ld -Wl,--no-warn-rwx-segments -o $@ sw/crt0.S $<
-
-# ---- Offline branch predictor study on the benchmark kernels: make bp ----
-BENCHES := bench_sort bench_sieve bench_calls bench_collatz
-
-.PHONY: bp
-bp: soc $(BENCHES:%=$(BUILD)/prog/%.mem)
-> python3 scripts/bp_sim.py $(BENCHES)
-
-# ---- Branch direction predictor: unit test in three configurations (INDEX_BITS,HIST_BITS) ----
-BPRED_CFGS := 4,0 6,3 10,10
-
-.PHONY: bpred
-bpred:
-> @for cfg in $(BPRED_CFGS); do \
->   i=$$(echo $$cfg | cut -d, -f1); h=$$(echo $$cfg | cut -d, -f2); \
->   d=$(BUILD)/bpred_$${i}_$${h}; mkdir -p $$d; \
->   echo "== bpred index_bits=$$i hist_bits=$$h =="; \
->   $(VERILATOR) $(VFLAGS) --top-module bpred -GINDEX_BITS=$$i -GHIST_BITS=$$h --Mdir $$d -o bpred_tb \
->     -CFLAGS "-DINDEX_BITS=$$i -DHIST_BITS=$$h" rtl/bpred.sv tb/bpred_tb.cpp > $$d/build.log 2>&1 \
->     || { cat $$d/build.log; exit 1; }; \
->   grep '%Warning' $$d/build.log || true; \
->   ./$$d/bpred_tb || exit 1; \
-> done
-
-test: bpred
-
-# ---- Branch target buffer: unit test with 4 entries (many conflicts) and 64 entries ----
-BTB_CFGS := 2 6
-
-.PHONY: btb
-btb:
-> @for i in $(BTB_CFGS); do \
->   d=$(BUILD)/btb_$$i; mkdir -p $$d; \
->   echo "== btb index_bits=$$i =="; \
->   $(VERILATOR) $(VFLAGS) --top-module btb -GINDEX_BITS=$$i --Mdir $$d -o btb_tb \
->     -CFLAGS "-DINDEX_BITS=$$i" rtl/btb.sv tb/btb_tb.cpp > $$d/build.log 2>&1 \
->     || { cat $$d/build.log; exit 1; }; \
->   grep '%Warning' $$d/build.log || true; \
->   ./$$d/btb_tb || exit 1; \
-> done
-
-test: btb
-
-# ---- Branch handling in the pipeline: make perf PRED=none|bimodal|gshare (default gshare) ----
-PRED     ?= gshare
-BTB_BITS ?= 6
-BP_ENABLE := $(if $(filter none,$(PRED)),0,1)
-BP_INDEX  := $(if $(filter bimodal,$(PRED)),8,10)
-BP_HIST   := $(if $(filter bimodal,$(PRED)),0,10)
-
-# ---- Return-address stack: unit test with 2 and 8 entries (log2 = 1, 3) ----
-RAS_CFGS := 1 3
-
-.PHONY: ras
-ras:
-> @for i in $(RAS_CFGS); do \
->   d=$(BUILD)/ras_$$i; mkdir -p $$d; \
->   echo "== ras depth_log2=$$i =="; \
->   $(VERILATOR) $(VFLAGS) --top-module ras -GDEPTH_LOG2=$$i --Mdir $$d -o ras_tb \
->     -CFLAGS "-DDEPTH_LOG2=$$i" rtl/ras.sv tb/ras_tb.cpp > $$d/build.log 2>&1 \
->     || { cat $$d/build.log; exit 1; }; \
->   grep '%Warning' $$d/build.log || true; \
->   ./$$d/ras_tb || exit 1; \
-> done
-
-test: ras
-
-# Return-address stack in the pipeline: make perf RAS=0|1 RAS_DEPTH=<log2 of entries>
-RAS ?= 1
-RAS_DEPTH ?= 3
-
-# ---- Markdown tables of IPC and redirects for all branch-handling configurations (slow) ----
-.PHONY: perf-table
+# markdown tables for all branch-handling configurations (slow: rebuilds the simulation five times)
 perf-table:
 > python3 scripts/perf_table.py
 
-# ---- Multiply/divide unit: unit test in three speeds (MUL_BITS,DIV_BITS) ----
-MULDIV_CFGS := 1,1 4,2 32,8
+# offline branch predictor study on the benchmark kernels
+bp: soc $(BENCHES:%=$(BUILD)/prog/%.mem)
+> python3 scripts/bp_sim.py $(BENCHES)
 
-.PHONY: muldiv
-muldiv:
-> @for cfg in $(MULDIV_CFGS); do \
->   m=$$(echo $$cfg | cut -d, -f1); d=$$(echo $$cfg | cut -d, -f2); \
->   dir=$(BUILD)/muldiv_$${m}_$${d}; mkdir -p $$dir; \
->   echo "== muldiv mul_bits=$$m div_bits=$$d =="; \
->   $(VERILATOR) $(VFLAGS) --top-module muldiv -GMUL_BITS=$$m -GDIV_BITS=$$d --Mdir $$dir -o muldiv_tb \
->     -CFLAGS "-DMUL_BITS=$$m -DDIV_BITS=$$d" rtl/muldiv.sv tb/muldiv_tb.cpp > $$dir/build.log 2>&1 \
->     || { cat $$dir/build.log; exit 1; }; \
->   grep '%Warning' $$dir/build.log || true; \
->   ./$$dir/muldiv_tb || exit 1; \
-> done
+# every program at several memory latencies: results, and data-wait = latency x memory accesses exactly
+waitcheck:
+> @for c in "1 1" "3 3" "5 5" "0 3" "3 0" "2 5"; do set -- $$c; \
+>   echo "== IMEM_LATENCY=$$1 DMEM_LATENCY=$$2 =="; \
+>   $(MAKE) -s programs IMEM_LATENCY=$$1 DMEM_LATENCY=$$2 > /dev/null 2>&1 || { echo "programs failed"; exit 1; }; \
+>   python3 scripts/check_wait.py $$2 $(PROGRAMS) || exit 1; done
 
-test: muldiv
+# with instruction fetch at 0, data latency L adds exactly L cycles per memory access (slow)
+additive:
+> python3 scripts/check_additive.py 1 3 5
 
-# Speed of the multiply/divide unit (result bits per cycle, must divide 32): make perf MUL_BITS=32 DIV_BITS=8
-MUL_BITS ?= 4
-DIV_BITS ?= 2
+# ------------------------------------------------------------------ housekeeping
+clean:
+> rm -rf $(BUILD)
 
-# Random programs with M-extension instructions: make fuzz FUZZ_M=m   (FUZZ_M empty = the original programs)
-FUZZ_M ?=
+help:
+> @echo "targets: test lint lint-pipe programs cosim fuzz perf perf-table bp waitcheck additive clean"
+> @echo "         run PROG=<name>, and the unit tests: $(UNIT_TESTS)"
+> @echo "variables (see the top of the Makefile): CORE PRED RAS RAS_DEPTH BTB_BITS MUL_BITS DIV_BITS"
+> @echo "         MEM_LATENCY IMEM_LATENCY DMEM_LATENCY FUZZ_FIRST FUZZ_COUNT FUZZ_ITEMS FUZZ_M"
 
-# C programs are built for rv32i, except those whose name ends in _m: they are built for rv32im, so the compiler
-# uses the multiply/divide instructions instead of calling library routines (which are not linked)
-ARCH ?= rv32i
-$(BUILD)/prog/%_m.elf: ARCH := rv32im
+.PHONY: test $(UNIT_TESTS) lint lint-pipe soc run programs cosim fuzz perf perf-table bp waitcheck additive clean help

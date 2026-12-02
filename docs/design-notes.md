@@ -2,14 +2,14 @@
 
 State of the project: an RV32IM core in two versions (a single-cycle baseline, and a 5-stage pipeline with branch
 prediction, a return-address stack and an iterative multiply/divide unit), checked against Spike with directed programs
-and a fuzzer, with cycle accounting and measurements on five benchmark kernels. Memory is zero-latency for now; caches
+and a fuzzer, with cycle accounting and measurements on five benchmark kernels. Memory latency is configurable (instruction and data separately); caches
 are next. Tags: v0.1 single-cycle, v0.2 pipeline, v0.3 predictor, v0.4 return stack (v0.5 M extension).
 
 ## 1. Architecture
 
 **Basics**
 - RV32IM, no compressed instructions, no CSRs. ecall, ebreak and CSR instructions decode as illegal; fence is a no-op.
-- Memory: 64 KiB at 0x80000000 (Spike's base), combinational reads, byte-enable writes, zero latency. Out-of-range reads
+- Memory: 64 KiB at 0x80000000 (Spike's base), combinational reads, byte-enable writes, a configurable latency per port (default 0). Out-of-range reads
   return 0 and out-of-range writes are ignored (no wraparound).
 - Exit: a store to 0x20000000 ends a run; the stored value is the exit code (0 = pass). Spike has a built-in device at
   0x10000000, so that address could not be used.
@@ -49,6 +49,15 @@ the all-zeros value. Traps travel with the instruction and are reported in WB.
   gives INT_MIN (rem: 0); neither traps.
 - The single-cycle core executes M combinationally with the language's own operators, a second independent
   implementation; the two agree through Spike.
+- Memory waits: IF waits until the instruction has arrived (a bubble enters IF/ID meanwhile). A load or store in MEM
+  holds its request (`dmem_req`) until `dmem_ready`; meanwhile IF, ID, EX and MEM are frozen and WB receives bubbles.
+  A frozen EX has no effects (no redirect, no predictor, BTB or return-stack training, which would repeat every frozen
+  cycle) and the multiply/divide unit is frozen through its `en` input. A frozen ID/EX re-captures the forwarded
+  operands every cycle, because the producer they came from (the instruction in WB) retires while MEM waits.
+- The memory (`mem.sv`) has a separate `ILATENCY` and `DLATENCY` (0 is the old same-cycle behaviour). The instruction
+  port is sticky: ready once the same address has been presented for ILATENCY cycles, and ready while the address stays
+  the same. The data port serves one access at a time: ready DLATENCY cycles after the request rises (or after the
+  previous access completed); the read data is valid in the ready cycle and a write lands at its end.
 
 **Configuration (Makefile variables)**
 
@@ -58,11 +67,12 @@ the all-zeros value. Traps travel with the instruction and are reported in WB.
 | `PRED` | `gshare` (default), `bimodal`, `none` | gshare: 1024 counters + 10 history bits; bimodal: 256 counters; none: predict not taken (BTB and stack off) |
 | `RAS`, `RAS_DEPTH` | `1`, `3` | return stack and jalr targets in the BTB; log2 of the stack entries |
 | `BTB_BITS` | `6` | log2 of the BTB entries |
+| `MEM_LATENCY`, `IMEM_LATENCY`, `DMEM_LATENCY` | `0` | extra cycles per memory access, for both ports or each separately; the single-cycle core always uses 0 |
 | `MUL_BITS`, `DIV_BITS` | `4`, `2` | result bits per cycle; must divide 32 |
 
 ## 2. Verification
 
-- **Unit testbenches** for every module (`make test`, about 21 million checks): hand-derived directed cases plus random
+- **Unit testbenches** for every module (`make test`, about 26 million checks): hand-derived directed cases plus random
   cases against an independent C++ model; the decoder is also swept over every opcode/funct3/funct7 combination.
 - **Programs** (`make programs`): 12 self-checking programs, whose exit code names the first failing check.
 - **Spike co-simulation** (`make cosim`): every retired instruction (PC, word, register and memory effects) of the 12
@@ -71,6 +81,9 @@ the all-zeros value. Traps travel with the instruction and are reported in WB.
   register, dependency chains, store/load collisions, odd-offset jalr). Seeds 1-200 (300 items): 90,843 instructions;
   seeds 1000-1499 (600 items): 411,006. With M instructions (`FUZZ_M=m`; the old seeds still give the old programs):
   90,805 and 411,536 instructions, and 100 programs at each of the unit speeds 1/1 and 32/8.
+- **Memory latency:** all programs, cosim and fuzz are repeated at latencies 1/1, 3/3, 5/5, 0/3, 3/0 and 2/5
+  (instruction/data; `make waitcheck`), the wait accounting is checked exactly (data-wait = latency x memory
+  accesses), and with instruction fetch at 0 a data latency L must add exactly L cycles per access (`make additive`).
 - **External checks:** the decoder's opcode/funct tables against the Cornell CS 3410 reference; the hand-assembled
   `first_loop.mem` and the M encodings against the assembler. The other hand-written words in `decoder_tb.cpp` were not
   individually cross-checked (programs and Spike cover them indirectly).
@@ -93,12 +106,23 @@ the all-zeros value. Traps travel with the instruction and are reported in WB.
 | mul decoded as illegal | decoder test | 80,165 of 4,239,056 checks fail |
 | IF/ID not held during a multiply | test_muldiv; cosim | the instruction behind the mul vanishes (cosim mismatch at instruction 9) |
 | held EX sends no bubble to MEM | fuzz with M | 20 of 20 seeds; first mismatch is the M instruction itself (result 0) |
+| memory ready one cycle early | memlat unit test | 41,948 of 800,038 checks fail (latency 1) |
+| memory write at the request's first edge | memlat unit test | 35,736 of 800,038 checks fail |
+| multiplier done state advances while frozen | muldiv unit test | 316,821 of 6,268,070 checks fail |
+| flush bubble tagged as load-use | accounting cross-check | `bench_sort`: load-use 4,181, flush 198, crosscheck MISMATCH |
+| instruction-wait bubble tagged as data-wait | waitcheck | `bench_sort`: data-wait 98,246, expected 25,458 |
+| frozen ID/EX does not re-capture operands | fuzz, instruction 0 / data 3 | 20 of 20 seeds (passes when the two latencies are equal) |
 
 ## 3. Cycle accounting and workloads
 
-`cycles = instructions + load-use stalls + 2 x redirects + mul/div stalls + 4` (4 = pipeline fill), checked on every run
-(the harness prints the remainder as `other`, which must be 4). The core exposes `perf_stall`, `perf_flush` and
-`perf_mdstall`; the harness counts them up to the exit store. The single-cycle core has IPC 1.000 everywhere.
+Every cycle either retires an instruction or leaves a bubble in write-back, and every bubble carries the reason it was
+created: fill, load-use, flush, multiply/divide hold, instruction wait, data wait. A bubble that is killed again keeps its
+original cause, so `cycles = instructions + sum of bubbles` holds by construction (the harness prints `unaccounted`, which
+must be 0, and `fill`, which must be 4). As an independent check the event counters (`perf_stall`, `perf_flush`,
+`perf_mdstall`) are compared with the bubble counts: while nothing waits for memory, load-use = stalls, flush = 2 x
+redirects and mul/div = holds (`crosscheck=OK`); with waits it prints `n/a`, since a flush that finds an empty slot loses
+less than two cycles. With memory waits, data-wait = latency x retired loads and stores, exactly. The single-cycle core
+has IPC 1.000 everywhere.
 
 - The hand-written tests are mostly taken branches (IPC 0.5-0.7) and are not representative.
 - Benchmark kernels (all self-checking): `bench_sort` (insertion sort, 128 values), `bench_sieve` (primes below 1000),
@@ -192,6 +216,33 @@ taken branches + jal + jalr from the trace equal the hardware flush counts exact
   the multiplier and saved exactly 13,824 (1,728 x 8). There are no area or clock numbers, so only the cycle half of the
   speed/area trade-off is known.
 
+### 4.5 Memory latency
+Pipeline IPC with both ports at the same latency (extra cycles per access):
+
+| Latency | 0 | 1 | 3 | 5 |
+|---|---|---|---|---|
+| bench_sort | 0.860 | 0.495 | 0.215 | 0.151 |
+| bench_calls | 0.976 | 0.465 | 0.216 | 0.151 |
+| bench_mix_m | 0.323 | 0.242 | 0.166 | 0.129 |
+
+Latency 3 on one port only (total cycles):
+
+| Kernel | both 0 | instruction side 3 | data side 3 | both 3 |
+|---|---|---|---|---|
+| bench_sort | 31,408 | 108,500 | 56,866 | 125,473 |
+| bench_calls | 111,395 | 437,234 | 209,336 | 502,529 |
+| bench_mix_m | 126,391 | 237,452 | 138,490 | 245,519 |
+
+- The extra cycles on the instruction side are 3.0x, 3.3x and 9.2x those on the data side, so the instruction cache
+  comes first.
+- With instruction fetch at 0, data latency L adds exactly L cycles per memory access (`make additive`, 36 rows).
+- The two are not additive: with both at 3, the cost is 8,485 (sort), 32,646 (calls) and 4,032 (mix) cycles below the sum
+  of the separate extras, exactly memory accesses minus one. My guess, unverified: the sticky instruction port keeps
+  counting while a data access freezes the front end.
+- Flush and load-use bubbles disappear from the totals at latency 3 and above (the redirect count is unchanged). My
+  explanation, unverified: with a slow fetch the instructions arrive spaced apart, so a consumer never directly follows
+  its load, and a flush finds empty slots whose cost is already counted as instruction wait.
+
 ## 5. Mistakes and lessons
 - The `BYPASS` loop in the single-cycle core was found while designing it, not by a test.
 - Forwarding a load took its address: the directed programs passed, the fuzzer failed 199 of 200 seeds.
@@ -207,8 +258,19 @@ taken branches + jal + jalr from the trace equal the hardware flush counts exact
 - Equal retired-instruction totals at two unit speeds say nothing about whether the speed parameters reached the
   build; the stall counter does.
 
+- The memory test was a separate block that was skipped, so the new memory module went untested for one step; the only
+  sign was `No rule to make target 'memlat'`.
+- A mutation that left a constant unused was rejected by the lint, so the accounting cross-check had not yet been shown to
+  fail; a mutation that keeps every constant in use did it.
+- The operand re-capture in a frozen ID/EX is unreachable with equal instruction and data latency (its mutation passed 20
+  fuzz programs there); it needs a fast instruction fetch with a slow data access, which is also the situation caches
+  create.
+- The Makefile rewrite stopped creating `build/mem/`, which the memory testbench writes into; `make test` after
+  `make clean` caught it.
+
 ## 6. Open items
-- Memory hierarchy: a latency model, then instruction and data caches (size, associativity, line size). Next.
+- Caches: the instruction cache first (the instruction side costs 3 to 9 times more than the data side), then the data
+  cache; size, associativity and line size. Next.
 - riscv-tests and CoreMark/Dhrystone; a larger workload for predictor and cache capacity questions.
 - CSRs and real exceptions (misaligned accesses and ecall/ebreak currently stop the core); fence is a no-op.
 - Unconfirmed explanations above (gshare vs model, return-stack depth, the 109 unattributed redirects, the gshare

@@ -1,12 +1,19 @@
-// 5-stage in-order pipeline: IF, ID, EX, MEM, WB. Same ports as core.sv, so the SoC can use either.
+// 5-stage in-order pipeline: IF, ID, EX, MEM, WB. The ports are those of core.sv plus the memory handshakes
+// (imem_ready, dmem_req, dmem_ready), which the single-cycle core does not have.
 //
-// Data hazards: EX takes operands from the older instructions in MEM and WB (forwarding), and an
-// instruction that needs the result of the load right ahead of it waits one cycle in ID.
+// Data hazards: EX takes operands from the older instructions in MEM and WB (forwarding), and an instruction that needs
+// the result of the load right ahead of it waits one cycle in ID.
 //
-// Control hazards: with BP_ENABLE = 1, IF predicts branches and jal with a branch target buffer (BTB)
-// and a direction predictor (bimodal or gshare). The prediction travels with the instruction. EX works
-// out the real next PC; if it differs from the predicted one, EX redirects the PC and flushes the two
-// wrong-path instructions behind it (2 cycles). With BP_ENABLE = 0 nothing is predicted.
+// Control hazards: with BP_ENABLE = 1, IF predicts branches, jal and jalr with a branch target buffer (BTB), a direction
+// predictor (bimodal or gshare) and a return-address stack. The prediction travels with the instruction. EX works out
+// the real next PC; if it differs from the predicted one, EX redirects the PC and flushes the two wrong-path
+// instructions behind it (2 cycles). With BP_ENABLE = 0 nothing is predicted.
+//
+// Multiply/divide: an iterative unit; EX is held until the result is ready.
+//
+// Memory waits: IF waits until the instruction has arrived (a bubble enters IF/ID meanwhile). A load or store in MEM
+// waits until its data is ready; meanwhile IF, ID, EX and MEM are frozen and WB receives bubbles. A frozen EX has no
+// effects: no redirect, no training of the predictors, and the multiply/divide unit is frozen too.
 module core_pipe
   import alu_pkg::*;
   import decode_pkg::*;
@@ -28,11 +35,14 @@ module core_pipe
 
   output logic [31:2] imem_addr,
   input  logic [31:0] imem_rdata,
+  input  logic        imem_ready,     // imem_rdata is valid
 
+  output logic        dmem_req,       // a load or store is in MEM; held until dmem_ready
   output logic [31:2] dmem_addr,
   output logic [3:0]  dmem_be,
   output logic [31:0] dmem_wdata,
   input  logic [31:0] dmem_rdata,
+  input  logic        dmem_ready,
 
   output logic        ret_valid,
   output logic [31:0] ret_pc,
@@ -49,7 +59,11 @@ module core_pipe
   // Performance events, counted by the harness
   output logic        perf_stall,     // this cycle is a load-use stall
   output logic        perf_flush,     // a misprediction redirects the PC (2 cycles lost)
-  output logic        perf_mdstall    // this cycle EX is held by a multiply/divide
+  output logic        perf_mdstall,   // this cycle EX is held by a multiply/divide
+
+  // The slot in write-back holds a bubble this cycle, and the reason it was created
+  output logic        perf_bubble,
+  output logic [2:0]  perf_cause
 );
 
   // ---- Pipeline registers ----
@@ -65,13 +79,24 @@ module core_pipe
   logic [31:2]   ifid_pred_target, idex_pred_target;
   logic [HW-1:0] ifid_bp_hist, idex_bp_hist;
 
+  // Lost-cycle accounting: why each bubble in the pipeline was created. The cause travels with the bubble to
+  // write-back, where it is counted; a slot that holds a valid instruction ignores it. A bubble that is killed
+  // again (a flush of an empty slot) keeps its original cause.
+  localparam logic [2:0] C_FILL = 3'd0, C_LOADUSE = 3'd1, C_FLUSH = 3'd2, C_MDHOLD = 3'd3,
+                         C_IWAIT = 3'd4, C_DWAIT = 3'd5;
+  logic [2:0]    c_ifid, c_idex, c_exmem, c_memwb;
+
   // Signals that cross stage boundaries
   logic          redirect;              // EX: the fetched path was wrong, restart from redirect_target
   logic [31:0]   redirect_target;
   logic          stall;                 // ID: load-use hazard, hold IF and ID for one cycle
   logic          ex_hold;               // EX: a multiply/divide is still working, hold everything behind it
+  logic          mem_freeze;            // MEM: a load or store is waiting for memory, freeze IF to MEM
+  logic          front_hold;            // IF and IF/ID keep their state this cycle
+  logic          ex_leave;              // EX: the instruction in EX really leaves EX this cycle (effects happen now)
   logic          rf_we;                 // WB: register file write
   logic [31:0]   wb_data;
+  logic [31:0]   fwd_rs1, fwd_rs2;      // EX: operands after forwarding
   logic          cmp_taken;             // EX: the branch condition holds
   logic [31:0]   actual_target;         // EX: where the instruction goes if it is taken
   logic [HW-1:0] fix_hist;              // EX: history to restore on a redirect
@@ -88,19 +113,19 @@ module core_pipe
   // ===================== IF: fetch and predict =====================
   assign imem_addr = pc[31:2];
 
-  // The BTB says "there is a branch or jal at this PC, and it goes to btb_target". For a conditional
-  // branch the direction predictor decides whether to take it. jalr is not predicted (its target varies).
+  // The BTB says "there is a branch or jump at this PC, and it goes to btb_target". For a conditional
+  // branch the direction predictor decides whether to take it. A return takes its target from the stack.
   logic        pred_taken;
+  logic [31:2] pred_target;
   logic [31:0] pred_next_pc;
   logic        fetch_accept;
 
-  logic [31:2] pred_target;
-  // A return takes its target from the return stack, everything else from the BTB
   assign pred_target  = btb_ret ? ras_top : btb_target;
   assign pred_taken   = (BP_ENABLE != 0) && btb_hit && (btb_uncond || bp_taken);
   assign pred_next_pc = pred_taken ? {pred_target, 2'b00} : pc + 32'd4;
-  // This fetch moves into IF/ID (it is not held by a stall and not thrown away by a redirect)
-  assign fetch_accept = !rst && !redirect && !stall && !ex_hold;
+  assign front_hold   = stall || ex_hold || mem_freeze;
+  // This fetch moves into IF/ID: the instruction has arrived, and it is not held or thrown away
+  assign fetch_accept = !rst && !redirect && !front_hold && imem_ready;
 
   btb #(.INDEX_BITS(BTB_INDEX_BITS)) u_btb (
     .clk(clk), .rst(rst),
@@ -119,7 +144,7 @@ module core_pipe
     .pc(pc[31:2]), .taken(bp_taken), .hist(bp_hist),
     .spec_en(fetch_accept && btb_hit && !btb_uncond), .spec_taken(bp_taken),
     .fix_en(redirect), .fix_hist(fix_hist),
-    .upd_en(id_ex.valid && id_ex.is_branch), .upd_pc(id_ex.pc[31:2]),
+    .upd_en(ex_leave && id_ex.is_branch), .upd_pc(id_ex.pc[31:2]),
     .upd_hist(idex_bp_hist), .upd_taken(cmp_taken)
   );
 
@@ -130,28 +155,39 @@ module core_pipe
     .top_addr(ras_top),
     .push((RAS_ON != 0) && fetch_accept && btb_hit && btb_call), .push_val(pc[31:2] + 30'd1),
     .pop((RAS_ON != 0) && fetch_accept && btb_hit && btb_ret),
-    .c_push((RAS_ON != 0) && id_ex.valid && ex_call), .c_push_val(id_ex.pc[31:2] + 30'd1),
-    .c_pop((RAS_ON != 0) && id_ex.valid && ex_ret),
+    .c_push((RAS_ON != 0) && ex_leave && ex_call), .c_push_val(id_ex.pc[31:2] + 30'd1),
+    .c_pop((RAS_ON != 0) && ex_leave && ex_ret),
     .restore(redirect)
   );
 
+  // The PC only moves on when the instruction at it has arrived
   always_ff @(posedge clk) begin
-    if (rst)           pc <= RESET_PC;
-    else if (redirect) pc <= redirect_target;
-    else if (!stall && !ex_hold) pc <= pred_next_pc;
+    if (rst)                            pc <= RESET_PC;
+    else if (redirect)                  pc <= redirect_target;
+    else if (!front_hold && imem_ready) pc <= pred_next_pc;
   end
 
   always_ff @(posedge clk) begin
-    if (rst || redirect) begin             // flush: the instruction fetched now is wrong-path
+    if (rst || redirect) begin             // flush: whatever is being fetched now is wrong-path
       if_id            <= '0;
       ifid_pred_taken  <= 1'b0;
       ifid_pred_target <= '0;
       ifid_bp_hist     <= '0;
-    end else if (!stall && !ex_hold) begin // on a stall or a hold IF/ID keeps its value and the PC holds
-      if_id            <= '{valid: 1'b1, pc: pc, inst: imem_rdata};
-      ifid_pred_taken  <= pred_taken;
-      ifid_pred_target <= pred_target;
-      ifid_bp_hist     <= bp_hist;
+      c_ifid           <= rst ? C_FILL : imem_ready ? C_FLUSH : C_IWAIT;
+    end else if (!front_hold) begin        // when held, IF/ID keeps its value and the PC holds
+      if (!imem_ready) begin               // the instruction has not arrived yet: a bubble
+        if_id            <= '0;
+        ifid_pred_taken  <= 1'b0;
+        ifid_pred_target <= '0;
+        ifid_bp_hist     <= '0;
+        c_ifid           <= C_IWAIT;   // not ready
+      end else begin
+        if_id            <= '{valid: 1'b1, pc: pc, inst: imem_rdata};
+        ifid_pred_taken  <= pred_taken;
+        ifid_pred_target <= pred_target;
+        ifid_bp_hist     <= bp_hist;
+        c_ifid           <= C_FILL;        // (valid: the cause is ignored)
+      end
     end
   end
 
@@ -191,8 +227,8 @@ module core_pipe
   // The loaded data does not exist before the end of MEM, so ID waits one cycle: the PC and IF/ID are
   // held and a bubble enters EX. The load then reaches WB while the consumer is in EX, and forwarding
   // from WB delivers the data. (A stall and a redirect cannot happen together: the first needs a load
-  // in EX, the second a branch or jump.)
-  assign stall = if_id.valid && id_ex.valid && id_ex.mem_read && id_ex.rd != 5'd0 &&
+  // in EX, the second a branch or jump. While MEM is frozen nothing moves, so nothing is counted.)
+  assign stall = !mem_freeze && if_id.valid && id_ex.valid && id_ex.mem_read && id_ex.rd != 5'd0 &&
                  ((d_uses_rs1 && d_rs1 == id_ex.rd) || (d_uses_rs2 && d_rs2 == id_ex.rd));
 
   id_ex_t id_next;
@@ -228,16 +264,31 @@ module core_pipe
   end
 
   always_ff @(posedge clk) begin
-    if (rst || redirect || (stall && !ex_hold)) begin   // flush, or the bubble of a stall
+    if (rst) begin
       id_ex            <= '0;
       idex_pred_taken  <= 1'b0;
       idex_pred_target <= '0;
       idex_bp_hist     <= '0;
-    end else if (!ex_hold) begin           // while EX is held, ID/EX keeps its value
+      c_idex           <= C_FILL;
+    end else if (mem_freeze) begin
+      // Frozen: ID/EX keeps its instruction and takes over the operands as forwarded now. The producers they come
+      // from (the instruction in WB) leave the pipeline while MEM waits, so later cycles could not forward them.
+      id_ex.rs1_val    <= fwd_rs1;
+      id_ex.rs2_val    <= fwd_rs2;
+    end else if (redirect || (stall && !ex_hold)) begin   // flush, or the bubble of a stall
+      id_ex            <= '0;
+      idex_pred_taken  <= 1'b0;
+      idex_pred_target <= '0;
+      idex_bp_hist     <= '0;
+      // a valid instruction killed by a flush or delayed by a stall leaves a bubble with that cause;
+      // a slot that was already empty keeps its cause
+      c_idex           <= redirect ? (if_id.valid ? C_FLUSH : c_ifid) : C_LOADUSE;
+    end else if (!ex_hold) begin           // while EX is held by a multiply/divide, ID/EX keeps its value
       id_ex            <= id_next;
       idex_pred_taken  <= ifid_pred_taken;
       idex_pred_target <= ifid_pred_target;
       idex_bp_hist     <= ifid_bp_hist;
+      c_idex           <= if_id.valid ? C_FILL : c_ifid;
     end
   end
 
@@ -249,7 +300,7 @@ module core_pipe
   // covered by the register file's bypass, 4 or more by its storage. If both match, the younger producer
   // (ex_mem) wins. A LOAD in MEM has no data yet; that case never reaches EX: the load-use stall in ID
   // holds the consumer until the load is in WB.
-  logic [31:0] ex_mem_result, fwd_rs1, fwd_rs2;
+  logic [31:0] ex_mem_result;
   logic        fwd1_mem, fwd1_wb, fwd2_mem, fwd2_wb;
 
   assign ex_mem_result = (ex_mem.wb_sel == WB_PC4) ? ex_mem.pc + 32'd4 : ex_mem.alu_result;
@@ -285,9 +336,9 @@ module core_pipe
   );
 
   // ---- Multiply/divide (M extension): an iterative unit; EX is held until the result is ready ----
-  // The unit latches the operands when it accepts the operation, in the first cycle the instruction is in EX
-  // (forwarding is correct then). While it works, EX and everything behind it hold, and a bubble enters MEM.
-  // The result joins the normal path (ex_next.alu_result), so forwarding to later instructions is unchanged.
+  // The unit latches the operands when it accepts the operation. While it works, EX and everything behind it hold,
+  // and a bubble enters MEM. The result joins the normal path (ex_next.alu_result), so forwarding is unchanged.
+  // While MEM waits for memory the unit is frozen (en = 0); a frozen ID/EX keeps the operands up to date.
   logic        md_done;
   logic [31:0] md_result;
   /* verilator lint_off UNUSEDSIGNAL */
@@ -296,12 +347,15 @@ module core_pipe
 
   muldiv #(.MUL_BITS(MUL_BITS), .DIV_BITS(DIV_BITS)) u_muldiv (
     .clk(clk), .rst(rst),
+    .en(!mem_freeze),
     .start(id_ex.valid && id_ex.is_muldiv),
     .funct3(id_ex.funct3), .a(fwd_rs1), .b(fwd_rs2),
     .busy(md_busy), .done(md_done), .result(md_result)
   );
 
-  assign ex_hold = id_ex.valid && id_ex.is_muldiv && !md_done;
+  assign ex_hold  = id_ex.valid && id_ex.is_muldiv && !md_done;
+  // The instruction in EX moves on this cycle: it is not held by a multiply/divide and MEM is not frozen
+  assign ex_leave = id_ex.valid && !mem_freeze && !ex_hold;
 
   // ---- The real outcome of the instruction in EX, and the check against the prediction ----
   logic        actual_taken, jump_misaligned;
@@ -314,8 +368,9 @@ module core_pipe
   assign predicted_next_pc = idex_pred_taken ? {idex_pred_target, 2'b00} : id_ex.pc + 32'd4;
 
   // Any difference between the PC that was fetched next and the one that should have been: wrong
-  // direction, wrong target, or a prediction on an instruction that is not a branch.
-  assign redirect        = id_ex.valid && (actual_next_pc != predicted_next_pc);
+  // direction, wrong target, or a prediction on an instruction that is not a branch. A frozen EX does not redirect
+  // (it will, in the cycle it moves on).
+  assign redirect        = id_ex.valid && !mem_freeze && (actual_next_pc != predicted_next_pc);
   assign redirect_target = actual_next_pc;
   assign jump_misaligned = id_ex.valid && actual_taken && (actual_target[1:0] != 2'b00);
 
@@ -323,8 +378,6 @@ module core_pipe
   // is a conditional branch. This also discards the shifts made by younger wrong-path branches.
   assign fix_hist = id_ex.is_branch ? ((idex_bp_hist << 1) | HW'(cmp_taken)) : idex_bp_hist;
 
-  // Train the BTB with every resolved conditional branch and jal, taken or not. A target that is not
-  // word aligned would lose its low bits (and traps anyway), so it is not stored.
   // Calls and returns (RISC-V hints): x1 and x5 are link registers. A call writes one (jal or jalr);
   // a return is a jalr that reads one and writes none.
   logic rd_link, rs1_link;
@@ -333,7 +386,9 @@ module core_pipe
   assign ex_call  = (id_ex.is_jal || id_ex.is_jalr) && rd_link;
   assign ex_ret   = id_ex.is_jalr && rs1_link && !rd_link;
 
-  assign btb_upd_en = id_ex.valid && (id_ex.is_branch || id_ex.is_jal || ((RAS_ON != 0) && id_ex.is_jalr)) &&
+  // Train the BTB with every resolved conditional branch, jal and jalr, taken or not, once per instruction. A target
+  // that is not word aligned would lose its low bits (and traps anyway), so it is not stored.
+  assign btb_upd_en = ex_leave && (id_ex.is_branch || id_ex.is_jal || ((RAS_ON != 0) && id_ex.is_jalr)) &&
                       (actual_target[1:0] == 2'b00);
 
   ex_mem_t ex_next;
@@ -357,8 +412,18 @@ module core_pipe
   end
 
   always_ff @(posedge clk) begin
-    if (rst || ex_hold) ex_mem <= '0;      // a held EX sends a bubble to MEM
-    else                ex_mem <= ex_next;
+    if (rst) begin
+      ex_mem  <= '0;
+      c_exmem <= C_FILL;
+    end else if (!mem_freeze) begin        // while MEM waits for memory, EX/MEM keeps its value
+      if (ex_hold) begin                   // a held EX sends a bubble to MEM
+        ex_mem  <= '0;
+        c_exmem <= C_MDHOLD;
+      end else begin
+        ex_mem  <= ex_next;
+        c_exmem <= id_ex.valid ? C_FILL : c_idex;
+      end
+    end
   end
 
   // ===================== MEM: data memory access =====================
@@ -374,10 +439,12 @@ module core_pipe
   );
 
   assign dmem_addr      = ex_mem.alu_result[31:2];
-  // No store happens for a bubble, or when an older instruction is trapping in WB.
-  // (lsu already zeroes the byte enable for a misaligned store.)
-  assign dmem_be        = (ex_mem.valid && ex_mem.mem_write && !trap) ? lsu_be : 4'b0000;
   assign mem_misaligned = ex_mem.valid && (ex_mem.mem_read || ex_mem.mem_write) && lsu_misaligned;
+  // A load or store asks memory for its data, unless it is misaligned or an older instruction is trapping in WB
+  // (a younger store must then not happen). It waits here until the memory says it is ready.
+  assign dmem_req       = ex_mem.valid && (ex_mem.mem_read || ex_mem.mem_write) && !lsu_misaligned && !trap;
+  assign mem_freeze     = dmem_req && !dmem_ready;
+  assign dmem_be        = (dmem_req && ex_mem.mem_write) ? lsu_be : 4'b0000;
 
   mem_wb_t mem_next;
 
@@ -399,8 +466,16 @@ module core_pipe
   end
 
   always_ff @(posedge clk) begin
-    if (rst) mem_wb <= '0;
-    else     mem_wb <= mem_next;
+    if (rst) begin
+      mem_wb  <= '0;
+      c_memwb <= C_FILL;
+    end else if (mem_freeze) begin         // MEM is waiting: write-back gets a bubble
+      mem_wb  <= '0;
+      c_memwb <= C_DWAIT;
+    end else begin
+      mem_wb  <= mem_next;
+      c_memwb <= ex_mem.valid ? C_FILL : c_exmem;
+    end
   end
 
   // ===================== WB: write back and retire =====================
@@ -427,8 +502,10 @@ module core_pipe
   assign ret_mem_addr = mem_wb.alu_result;
   assign ret_mem_data = mem_wb.mem_data;
 
-  assign perf_stall = stall;
-  assign perf_flush = redirect;
-  assign perf_mdstall = ex_hold;
+  assign perf_stall   = stall;
+  assign perf_flush   = redirect;
+  assign perf_mdstall = ex_hold && !mem_freeze;
+  assign perf_bubble  = !mem_wb.valid;
+  assign perf_cause   = c_memwb;
 
 endmodule

@@ -14,8 +14,9 @@ CONFIGS = [
     ("bimodal + RAS", ["PRED=bimodal", "RAS=1"]),
     ("gshare + RAS", ["PRED=gshare", "RAS=1"]),
 ]
-ROW = re.compile(r"^(bench_\w+)\s+cycles=(\d+) instructions=(\d+) IPC=([\d.]+) \| load-use stalls=(\d+), "
-                 r"taken-branch/jump flushes=(\d+) \(2 cycles each\), mul/div stalls=(\d+), other=(\d+)")
+ROW = re.compile(r"^(bench_\w+)\s+cycles=(\d+) instructions=(\d+) IPC=([\d.]+) \| lost cycles: "
+                 r"load-use=(\d+), flush=(\d+) \(redirects=(\d+)\), mul/div=(\d+), ifetch-wait=(\d+), "
+                 r"data-wait=(\d+), fill=(\d+), unaccounted=(\d+), crosscheck=(\S+)")
 
 
 def measure(args):
@@ -26,10 +27,11 @@ def measure(args):
     for line in r.stdout.splitlines():
         m = ROW.match(line)
         if m:
-            name, cycles, instr, _, stalls, flushes, _md, other = m.groups()
-            if int(other) != 4:
-                print(f"WARNING: other={other} (expected 4) for {name} with {' '.join(args)}", file=sys.stderr)
-            rows[name] = (int(cycles), int(instr), int(stalls), int(flushes))
+            name, cycles, instr, _, stalls, _fl, redirects, _md, _iw, _dw, fill, unacc, cross = m.groups()
+            if int(unacc) != 0 or int(fill) != 4 or cross == "MISMATCH":
+                print(f"WARNING: unaccounted={unacc}, fill={fill}, crosscheck={cross} for {name} with {' '.join(args)}",
+                      file=sys.stderr)
+            rows[name] = (int(cycles), int(instr), int(stalls), int(redirects))
     return rows
 
 

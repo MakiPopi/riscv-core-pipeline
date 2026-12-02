@@ -13,6 +13,7 @@ module muldiv #(
 ) (
   input  logic        clk,
   input  logic        rst,
+  input  logic        en,         // 0 freezes the unit completely (the pipeline is stalled behind it)
   input  logic        start,
   input  logic [2:0]  funct3,
   input  logic [31:0] a,
@@ -88,7 +89,7 @@ module muldiv #(
   always_ff @(posedge clk) begin
     if (rst) begin
       state <= IDLE;
-    end else begin
+    end else if (en) begin
       case (state)
         IDLE: if (start) begin
           op3     <= funct3;
