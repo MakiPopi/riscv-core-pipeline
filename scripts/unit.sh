@@ -19,7 +19,7 @@ done
 cflags=()
 [ -n "$dflags" ] && cflags=(-CFLAGS "$dflags")
 
-mkdir -p "$dir"
+mkdir -p "$dir" "build/$name"      # some testbenches write files into build/<name>/
 echo "== $name${*:+ $*} =="
 if ! verilator --cc --exe --build -Wall --top-module "$top" "${gflags[@]}" --Mdir "$dir" -o unit_tb \
      "${cflags[@]}" $rtl "$tb" > "$dir/build.log" 2>&1; then
