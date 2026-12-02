@@ -3,7 +3,7 @@
 State of the project: an RV32IM core in two versions (a single-cycle baseline, and a 5-stage pipeline with branch
 prediction, a return-address stack and an iterative multiply/divide unit), checked against Spike with directed programs
 and a fuzzer, with cycle accounting and measurements on five benchmark kernels. Memory latency is configurable (instruction and data separately); caches
-are next. Tags: v0.1 single-cycle, v0.2 pipeline, v0.3 predictor, v0.4 return stack (v0.5 M extension).
+are next. Tags: v0.1 single-cycle, v0.2 pipeline, v0.3 predictor, v0.4 return stack, v0.5 M extension, v0.6 memory latency.
 
 ## 1. Architecture
 
