@@ -1,0 +1,222 @@
+#include <cstdint>
+#include <cstdio>
+#include <random>
+#include <vector>
+#include "Vicache.h"
+#include "verilated.h"
+
+#ifndef SETS_LOG2
+#define SETS_LOG2 2
+#endif
+#ifndef LINE_LOG2
+#define LINE_LOG2 2
+#endif
+
+static const int      S    = SETS_LOG2;
+static const int      W    = LINE_LOG2;
+static const uint32_t SETS = 1u << S;
+static const uint32_t NW   = 1u << W;                 // words per line
+
+static const uint32_t BASE = 0x80000000u >> 2;        // word address of the first word of memory
+static const uint32_t MEMW = 1u << 14;                // words of backing memory; zero outside
+
+static Vicache* dut;
+static int errors = 0, checks = 0;
+static int L = 0;                                     // memory latency under test (extra cycles per word)
+static uint32_t backing[MEMW];
+
+static uint32_t mem_read(uint32_t a) { uint32_t off = a - BASE; return off < MEMW ? backing[off] : 0; }
+
+static void expect(const char* what, uint32_t got, uint32_t want) {
+  checks++;
+  if (got != want) {
+    errors++;
+    if (errors <= 20) printf("FAIL [L=%d] %s: got=0x%x expected=0x%x\n", L, what, got, want);
+  }
+}
+
+// ---- The memory behind the cache: sticky instruction port, like rtl/mem.sv ----
+struct MemPort { bool valid; uint32_t last; int cnt; };
+static MemPort mp;
+
+// ---- Model of the cache ----
+static std::vector<uint8_t>  Mv;      // valid
+static std::vector<uint32_t> Mt, Md;  // tags, data
+static bool     Mfilling;
+static uint32_t Mline, Midx;
+static long fills = 0, hits = 0, evictions = 0, aborts = 0;   // coverage of the random test
+
+struct Out { bool ready; uint32_t rdata; bool miss; };
+
+static void reset() {
+  dut->addr = BASE; dut->mem_ready = 0; dut->mem_rdata = 0;
+  dut->rst = 1;
+  for (int i = 0; i < 2; i++) { dut->clk = 1; dut->eval(); dut->clk = 0; dut->eval(); }
+  dut->rst = 0;
+  dut->eval();
+  for (auto& v : Mv) v = 0;
+  Mfilling = false;
+  mp.valid = false; mp.cnt = 0; mp.last = 0;          // the real memory is reset by the same signal
+}
+
+// One clock cycle with the core asking for address a: check every output, then clock, then update the model
+static Out step(uint32_t a) {
+  const uint32_t off = a & (NW - 1), set = (a >> W) & (SETS - 1), tag = a >> (S + W), line = a >> W;
+  const bool     hit  = Mv[set] && Mt[set] == tag;
+  const bool     cont = Mfilling && Mline == line;
+  const uint32_t idx  = cont ? Midx : 0;
+  const uint32_t exp_ma = (line << W) | idx;
+
+  dut->addr = a;
+  dut->mem_ready = 0; dut->mem_rdata = 0;
+  dut->eval();                                        // mem_addr does not depend on the memory's answer
+  const uint32_t ma  = dut->mem_addr;
+  const int      eff = (mp.valid && ma == mp.last) ? mp.cnt : 0;
+  const bool     mrdy = (eff == L);
+  const uint32_t mrd = mem_read(ma);
+  dut->mem_ready = mrdy; dut->mem_rdata = mrd;
+  dut->eval();
+
+  Out o{(bool)dut->ready, dut->rdata, (bool)dut->miss_start};
+  expect("ready (hit)", o.ready, hit);
+  expect("mem_addr", ma, exp_ma);
+  expect("miss_start", o.miss, !hit && !cont);
+  if (o.ready) {
+    expect("rdata matches the model", o.rdata, Md[(set << W) | off]);
+    expect("rdata matches the backing memory", o.rdata, mem_read(a));   // independent of the model
+  }
+
+  dut->clk = 1; dut->eval(); dut->clk = 0; dut->eval();
+  mp.valid = true; mp.last = ma; mp.cnt = mrdy ? eff : eff + 1;
+
+  if (hit) {
+    hits++;
+    if (Mfilling) aborts++;
+    Mfilling = false;
+  } else if (mrdy) {
+    if (idx == 0 && Mv[set]) evictions++;
+    Md[(set << W) | idx] = mrd;
+    if (idx == NW - 1) {
+      Mt[set] = tag; Mv[set] = 1; Mfilling = false; fills++;
+    } else {
+      Mv[set] = 0; Mfilling = true; Mline = line; Midx = idx + 1;
+    }
+  } else {
+    Mfilling = true; Mline = line; Midx = idx;
+  }
+  return o;
+}
+
+// Hold address a until the cache is ready; returns the number of cycles it was not ready.
+static int hold(uint32_t a, int* miss_pulses = nullptr) {
+  int n = 0, pulses = 0;
+  for (;;) {
+    Out o = step(a);
+    pulses += o.miss;
+    if (o.ready) break;
+    n++;
+    if (n > 20 * (int)NW * (L + 1) + 50) { expect("the cache never became ready", 0, 1); break; }
+  }
+  if (miss_pulses) *miss_pulses = pulses;
+  return n;
+}
+
+// ---- Directed tests: the timing is worked out by hand ----
+static void directed() {
+  const int fill = (int)NW * (L + 1);                 // a line fill: one word every L+1 cycles
+  const uint32_t P = BASE;                            // line 0, set 0
+  const uint32_t R = BASE + NW;                       // line 1, set 1
+  const uint32_t Q = BASE + NW * SETS;                // same set as P, next tag
+  int pulses = 0;
+
+  reset();
+  expect("a cold miss takes words x (L+1) cycles", hold(P, &pulses), fill);
+  expect("exactly one fill start", pulses, 1);
+  for (uint32_t w = 0; w < NW; w++) expect("every word of the filled line hits", step(P + w).ready, 1);
+
+  expect("the next line is a cold miss too", hold(R), fill);
+  for (uint32_t w = 0; w < NW; w++) expect("every word of the second line hits", step(R + w).ready, 1);
+  expect("the first line is still there", step(P).ready, 1);
+
+  expect("a line with the same set misses", hold(Q), fill);
+  expect("the evicted line misses again", hold(P), fill);
+  expect("the other set was not touched", step(R).ready, 1);
+  expect("and the conflict repeats", hold(Q), fill);
+
+  // A fill abandoned in the middle must leave the old line invalid
+  reset();
+  hold(P);
+  for (int k = 0; k < L + 1; k++) {                   // exactly one word of Q arrives
+    Out o = step(Q);
+    expect("fill in progress: not ready", o.ready, 0);
+    expect("a fill starts only in the first cycle", o.miss, k == 0);
+  }
+  expect("the old line is invalid after the abandoned fill", step(P).ready, 0);
+  expect("the fill starts again from the first word", 1 + hold(P), fill);
+  for (uint32_t w = 0; w < NW; w++) expect("every word of the refilled line hits", step(P + w).ready, 1);
+
+  // A fill is abandoned when the core moves to a line that is present, and starts again from the first word
+  reset();
+  hold(P); hold(R);
+  for (int k = 0; k < L + 1; k++) step(Q);
+  expect("a resident line hits during a fill", step(R).ready, 1);
+  expect("the abandoned fill restarts from the first word", hold(Q), fill);
+
+  // Reset invalidates everything
+  reset();
+  hold(P);
+  expect("hit before a reset", step(P).ready, 1);
+  reset();
+  expect("miss after a reset", step(P).ready, 0);
+}
+
+// ---- Random test: address streams with redirects, conflicts and holds, compared with the model every cycle ----
+static void test_random(std::mt19937& rng) {
+  reset();
+  static const int change_every[5] = {2, 5, 20, 100, 400};
+  uint32_t a = BASE;
+  for (int n = 0; n < 150000; n++) {
+    if (rng() % change_every[(n / 3000) % 5] == 0) {   // phases from constant redirects to long holds
+      switch (rng() % 5) {
+        case 0:  a = a + 1; break;                                   // sequential
+        case 1:  a = BASE + rng() % 64; break;                       // a small window
+        case 2:  a = BASE + rng() % MEMW; break;                     // anywhere in memory
+        case 3:  a = BASE + MEMW + rng() % 64; break;                // outside memory: reads as zero
+        default: a = BASE + ((rng() % 5) << (S + W)) + ((rng() % 2) << W) + rng() % NW; break;   // conflicts
+      }
+    }
+    step(a);
+  }
+}
+
+int main(int argc, char** argv) {
+  Verilated::commandArgs(argc, argv);
+  dut = new Vicache;
+  dut->clk = 0; dut->rst = 0; dut->addr = BASE; dut->mem_ready = 0; dut->mem_rdata = 0;
+  std::mt19937 rng(1);   // fixed seed, so failures are reproducible
+  for (uint32_t i = 0; i < MEMW; i++) backing[i] = rng();
+  Mv.assign(SETS, 0); Mt.assign(SETS, 0); Md.assign(SETS * NW, 0);
+
+  static const int latencies[] = {0, 1, 3, 4};
+  for (int lat : latencies) {
+    L = lat;
+    directed();
+    test_random(rng);
+  }
+
+  // The random test must have exercised the interesting cases, or it proves little
+  expect("coverage: fills completed", fills >= 200, 1);
+  expect("coverage: hits", hits >= 2000, 1);
+  expect("coverage: evictions", evictions >= 40, 1);
+  expect("coverage: abandoned fills", aborts >= 40, 1);
+
+  dut->final();
+  delete dut;
+
+  if (errors) {
+    printf("FAILED: %d of %d checks\n", errors, checks);
+    return 1;
+  }
+  printf("PASSED: %d checks\n", checks);
+  return 0;
+}

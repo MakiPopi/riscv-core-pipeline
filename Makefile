@@ -46,7 +46,7 @@ PIPE_RTL := $(PKGS) $(DATAPATH) $(PREDICT) rtl/muldiv.sv rtl/core_pipe.sv
 SOC_RTL  := $(PKGS) $(DATAPATH) $(PREDICT) rtl/muldiv.sv rtl/core.sv rtl/core_pipe.sv rtl/mem.sv rtl/soc_top.sv
 
 # ------------------------------------------------------------------ unit tests (scripts/unit.sh)
-UNIT_TESTS := alu regfile decoder branch_cmp lsu mem bpred btb ras muldiv memlat
+UNIT_TESTS := alu regfile decoder branch_cmp lsu mem bpred btb ras muldiv memlat icache
 
 test: $(UNIT_TESTS)
 
@@ -202,3 +202,7 @@ help:
 > @echo "         MEM_LATENCY IMEM_LATENCY DMEM_LATENCY FUZZ_FIRST FUZZ_COUNT FUZZ_ITEMS FUZZ_M"
 
 .PHONY: test $(UNIT_TESTS) lint lint-pipe soc run programs cosim fuzz perf perf-table bp waitcheck additive clean help
+
+icache:
+> @for c in "SETS_LOG2=1 LINE_LOG2=1" "SETS_LOG2=2 LINE_LOG2=2" "SETS_LOG2=4 LINE_LOG2=2" "SETS_LOG2=3 LINE_LOG2=3"; do \
+>   $(UNIT) icache icache tb/icache_tb.cpp rtl/icache.sv $$c || exit 1; done
