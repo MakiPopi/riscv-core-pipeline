@@ -26,6 +26,10 @@ DIV_BITS ?= 2
 MEM_LATENCY  ?= 0
 IMEM_LATENCY ?= $(MEM_LATENCY)
 DMEM_LATENCY ?= $(MEM_LATENCY)
+# instruction cache (pipeline only, direct-mapped): 1 = on, log2 of the sets, log2 of the words per line
+ICACHE      ?= 0
+ICACHE_SETS ?= 6
+ICACHE_LINE ?= 2
 
 PIPELINED := $(if $(filter pipe,$(CORE)),1,0)
 BP_ENABLE := $(if $(filter none,$(PRED)),0,1)
@@ -35,7 +39,8 @@ BP_HIST   := $(if $(filter bimodal,$(PRED)),0,10)
 SOC_PARAMS := -GPIPELINED=$(PIPELINED) -GBP_ENABLE=$(BP_ENABLE) -GBP_INDEX_BITS=$(BP_INDEX) \
               -GBP_HIST_BITS=$(BP_HIST) -GBTB_INDEX_BITS=$(BTB_BITS) -GRAS_ENABLE=$(RAS) \
               -GRAS_DEPTH_LOG2=$(RAS_DEPTH) -GMUL_BITS=$(MUL_BITS) -GDIV_BITS=$(DIV_BITS) \
-              -GIMEM_LATENCY=$(IMEM_LATENCY) -GDMEM_LATENCY=$(DMEM_LATENCY)
+              -GIMEM_LATENCY=$(IMEM_LATENCY) -GDMEM_LATENCY=$(DMEM_LATENCY) \
+              -GICACHE_ENABLE=$(ICACHE) -GICACHE_SETS_LOG2=$(ICACHE_SETS) -GICACHE_LINE_LOG2=$(ICACHE_LINE)
 
 # ------------------------------------------------------------------ RTL file lists (packages first)
 PKGS     := rtl/alu_pkg.sv rtl/decode_pkg.sv rtl/pipe_pkg.sv
@@ -43,7 +48,7 @@ DATAPATH := rtl/alu.sv rtl/decoder.sv rtl/regfile.sv rtl/branch_cmp.sv rtl/lsu.s
 PREDICT  := rtl/bpred.sv rtl/btb.sv rtl/ras.sv
 CORE_RTL := rtl/alu_pkg.sv rtl/decode_pkg.sv $(DATAPATH) rtl/core.sv
 PIPE_RTL := $(PKGS) $(DATAPATH) $(PREDICT) rtl/muldiv.sv rtl/core_pipe.sv
-SOC_RTL  := $(PKGS) $(DATAPATH) $(PREDICT) rtl/muldiv.sv rtl/core.sv rtl/core_pipe.sv rtl/mem.sv rtl/soc_top.sv
+SOC_RTL  := $(PKGS) $(DATAPATH) $(PREDICT) rtl/muldiv.sv rtl/core.sv rtl/core_pipe.sv rtl/icache.sv rtl/mem.sv rtl/soc_top.sv
 
 # ------------------------------------------------------------------ unit tests (scripts/unit.sh)
 UNIT_TESTS := alu regfile decoder branch_cmp lsu mem bpred btb ras muldiv memlat icache
@@ -196,13 +201,22 @@ clean:
 > rm -rf $(BUILD)
 
 help:
-> @echo "targets: test lint lint-pipe programs cosim fuzz perf perf-table bp waitcheck additive clean"
+> @echo "targets: test lint lint-pipe programs cosim fuzz perf perf-table bp waitcheck additive cachecheck icache-report clean"
 > @echo "         run PROG=<name>, and the unit tests: $(UNIT_TESTS)"
 > @echo "variables (see the top of the Makefile): CORE PRED RAS RAS_DEPTH BTB_BITS MUL_BITS DIV_BITS"
-> @echo "         MEM_LATENCY IMEM_LATENCY DMEM_LATENCY FUZZ_FIRST FUZZ_COUNT FUZZ_ITEMS FUZZ_M"
+> @echo "         MEM_LATENCY IMEM_LATENCY DMEM_LATENCY ICACHE ICACHE_SETS ICACHE_LINE FUZZ_FIRST FUZZ_COUNT FUZZ_ITEMS FUZZ_M"
 
-.PHONY: test $(UNIT_TESTS) lint lint-pipe soc run programs cosim fuzz perf perf-table bp waitcheck additive clean help
+.PHONY: test $(UNIT_TESTS) lint lint-pipe soc run programs cosim fuzz perf perf-table bp waitcheck additive cachecheck icache-report clean help
 
 icache:
 > @for c in "SETS_LOG2=1 LINE_LOG2=1" "SETS_LOG2=2 LINE_LOG2=2" "SETS_LOG2=4 LINE_LOG2=2" "SETS_LOG2=3 LINE_LOG2=3"; do \
 >   $(UNIT) icache icache tb/icache_tb.cpp rtl/icache.sv $$c || exit 1; done
+
+# the instruction cache changes timing, never results: programs, Spike and the fuzzers in several configurations
+cachecheck:
+> scripts/cachecheck.sh
+
+# what the cache saves, against the miss counts (instruction latency REPORT_LATENCY)
+REPORT_LATENCY ?= 3
+icache-report:
+> python3 scripts/icache_report.py $(REPORT_LATENCY) $(ICACHE_SETS) $(ICACHE_LINE)

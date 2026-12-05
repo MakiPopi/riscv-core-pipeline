@@ -2,16 +2,19 @@ module soc_top #(
   parameter int PIPELINED = 0,         // 0: single-cycle core, 1: 5-stage pipeline
   // Settings of the pipeline (ignored by the single-cycle core)
   /* verilator lint_off UNUSEDPARAM */
-  parameter int BP_ENABLE      = 1,
-  parameter int BP_INDEX_BITS  = 10,
-  parameter int BP_HIST_BITS   = 10,
-  parameter int BTB_INDEX_BITS = 6,
-  parameter int RAS_ENABLE     = 1,
-  parameter int RAS_DEPTH_LOG2 = 3,
-  parameter int MUL_BITS       = 4,
-  parameter int DIV_BITS       = 2,
-  parameter int IMEM_LATENCY   = 0,    // extra cycles per instruction fetch
-  parameter int DMEM_LATENCY   = 0     // extra cycles per data access
+  parameter int BP_ENABLE        = 1,
+  parameter int BP_INDEX_BITS    = 10,
+  parameter int BP_HIST_BITS     = 10,
+  parameter int BTB_INDEX_BITS   = 6,
+  parameter int RAS_ENABLE       = 1,
+  parameter int RAS_DEPTH_LOG2   = 3,
+  parameter int MUL_BITS         = 4,
+  parameter int DIV_BITS         = 2,
+  parameter int IMEM_LATENCY     = 0,  // extra cycles per instruction fetch
+  parameter int DMEM_LATENCY     = 0,  // extra cycles per data access
+  parameter int ICACHE_ENABLE    = 0,  // 1: instruction cache between the core and the memory
+  parameter int ICACHE_SETS_LOG2 = 6,
+  parameter int ICACHE_LINE_LOG2 = 2
   /* verilator lint_on UNUSEDPARAM */
 ) (
   input  logic        clk,
@@ -32,22 +35,28 @@ module soc_top #(
   output logic        perf_flush,
   output logic        perf_mdstall,
   output logic        perf_bubble,         // the write-back slot is a bubble, and why (see core_pipe)
-  output logic [2:0]  perf_cause
+  output logic [2:0]  perf_cause,
+  output logic        perf_fetch,          // an instruction fetch is accepted into IF/ID (pipeline only)
+  output logic        perf_imiss           // an instruction-cache line fill starts
 );
 
   // Memory starts here, and so does the PC after reset (Spike's default layout)
   localparam logic [31:0] BASE = 32'h8000_0000;
-  // The single-cycle core cannot wait for memory, so it always runs with latency 0
+  // The single-cycle core cannot wait for memory, so it always runs with latency 0 and without the cache
   localparam int ILAT = (PIPELINED != 0) ? IMEM_LATENCY : 0;
   localparam int DLAT = (PIPELINED != 0) ? DMEM_LATENCY : 0;
+  localparam bit CACHED = (PIPELINED != 0) && (ICACHE_ENABLE != 0);
 
-  logic [31:2] imem_addr, dmem_addr;
+  logic [31:2] imem_addr, dmem_addr;       // what the core asks for
   logic [31:0] imem_rdata, dmem_wdata, dmem_rdata;
   logic [3:0]  dmem_be;
   /* verilator lint_off UNUSEDSIGNAL */
   logic        imem_ready, dmem_ready;     // unused by the single-cycle core
   /* verilator lint_on UNUSEDSIGNAL */
   logic        dmem_req;
+  logic [31:2] mem_iaddr;                  // what reaches the memory's instruction port
+  logic [31:0] mem_irdata;
+  logic        mem_iready;
 
   if (PIPELINED != 0) begin : g_pipe
     core_pipe #(
@@ -66,7 +75,7 @@ module soc_top #(
       .ret_mem_addr(ret_mem_addr), .ret_mem_data(ret_mem_data),
       .trap(trap),
       .perf_stall(perf_stall), .perf_flush(perf_flush), .perf_mdstall(perf_mdstall),
-      .perf_bubble(perf_bubble), .perf_cause(perf_cause)
+      .perf_bubble(perf_bubble), .perf_cause(perf_cause), .perf_fetch(perf_fetch)
     );
   end else begin : g_single
     core #(.RESET_PC(BASE)) u_core (
@@ -84,11 +93,27 @@ module soc_top #(
     assign dmem_req    = 1'b0;           // the single-cycle core never waits
     assign perf_bubble = 1'b0;           // and retires an instruction every cycle
     assign perf_cause  = 3'd0;
+    assign perf_fetch  = 1'b0;
+  end
+
+  // The instruction side: straight to the memory, or through the cache
+  if (CACHED) begin : g_icache
+    icache #(.SETS_LOG2(ICACHE_SETS_LOG2), .LINE_LOG2(ICACHE_LINE_LOG2)) u_icache (
+      .clk(clk), .rst(rst),
+      .addr(imem_addr), .rdata(imem_rdata), .ready(imem_ready),
+      .mem_addr(mem_iaddr), .mem_rdata(mem_irdata), .mem_ready(mem_iready),
+      .miss_start(perf_imiss)
+    );
+  end else begin : g_nocache
+    assign mem_iaddr  = imem_addr;
+    assign imem_rdata = mem_irdata;
+    assign imem_ready = mem_iready;
+    assign perf_imiss = 1'b0;
   end
 
   mem #(.BASE(BASE), .ILATENCY(ILAT), .DLATENCY(DLAT)) u_mem (
     .clk(clk), .rst(rst),
-    .iaddr(imem_addr), .irdata(imem_rdata), .iready(imem_ready),
+    .iaddr(mem_iaddr), .irdata(mem_irdata), .iready(mem_iready),
     .dreq(dmem_req), .daddr(dmem_addr), .dbe(dmem_be), .dwdata(dmem_wdata), .drdata(dmem_rdata),
     .dready(dmem_ready)
   );

@@ -35,7 +35,8 @@ static int finish(int status) {
 
 // Cycle accounting: every cycle either retires an instruction or leaves a bubble in write-back, and every bubble
 // carries the reason it was created (0 fill, 1 load-use, 2 flush, 3 mul/div, 4 ifetch wait, 5 data wait).
-static void print_perf(long cycles, long retired, long stalls, long flushes, long mdstalls, const long* bub) {
+static void print_perf(long cycles, long retired, long stalls, long flushes, long mdstalls, const long* bub,
+                       long ifetches, long imisses) {
   long accounted = 0;
   for (int i = 0; i < 8; i++) accounted += bub[i];
   long unaccounted = cycles - retired - accounted;
@@ -44,9 +45,9 @@ static void print_perf(long cycles, long retired, long stalls, long flushes, lon
   const char* cross = (bub[4] || bub[5]) ? "n/a"
                     : (bub[1] == stalls && bub[2] == 2 * flushes && bub[3] == mdstalls) ? "OK" : "MISMATCH";
   printf("PERF: cycles=%ld instructions=%ld IPC=%.3f | lost cycles: load-use=%ld, flush=%ld (redirects=%ld), "
-         "mul/div=%ld, ifetch-wait=%ld, data-wait=%ld, fill=%ld, unaccounted=%ld, crosscheck=%s\n",
+         "mul/div=%ld, ifetch-wait=%ld, data-wait=%ld, fill=%ld, unaccounted=%ld, crosscheck=%s | icache: fetches=%ld misses=%ld\n",
          cycles, retired, (double)retired / cycles, bub[1], bub[2], flushes, bub[3], bub[4], bub[5], bub[0],
-         unaccounted, cross);
+         unaccounted, cross, ifetches, imisses);
 }
 
 // One trace line per retired instruction:
@@ -86,6 +87,7 @@ int main(int argc, char** argv) {
 
   long retired = 0, stalls = 0, flushes = 0, mdstalls = 0;
   long bub[8] = {0};     // write-back bubbles by cause
+  long ifetches = 0, imisses = 0;   // instruction fetches accepted, instruction-cache line fills started
   for (long cycle = 0; cycle < max_cycles; cycle++) {
     // The outputs now describe the instruction at the current PC. Read them,
     // THEN clock, because the clock edge moves on to the next instruction.
@@ -100,7 +102,7 @@ int main(int argc, char** argv) {
       if (dut->ret_mem_we && dut->ret_mem_addr == EXIT_ADDR) {
         uint32_t code = dut->ret_mem_data;
         printf("EXIT: code=%u (0x%x) after %ld instructions\n", code, code, retired);
-        print_perf(cycle + 1, retired, stalls, flushes, mdstalls, bub);
+        print_perf(cycle + 1, retired, stalls, flushes, mdstalls, bub, ifetches, imisses);
         if (has_expect) {
           if ((long)code != expect) {
             printf("FAIL: expected %ld\n", expect);
@@ -115,6 +117,8 @@ int main(int argc, char** argv) {
     if (dut->perf_flush) flushes++;
     if (dut->perf_mdstall) mdstalls++;
     if (dut->perf_bubble) bub[dut->perf_cause & 7]++;
+    if (dut->perf_fetch) ifetches++;
+    if (dut->perf_imiss) imisses++;
     tick();
   }
 
