@@ -2,8 +2,9 @@
 
 State of the project: an RV32IM core in two versions (a single-cycle baseline, and a 5-stage pipeline with branch
 prediction, a return-address stack and an iterative multiply/divide unit), checked against Spike with directed programs
-and a fuzzer, with cycle accounting and measurements on five benchmark kernels. Memory latency is configurable (instruction and data separately); caches
-are next. Tags: v0.1 single-cycle, v0.2 pipeline, v0.3 predictor, v0.4 return stack, v0.5 M extension, v0.6 memory latency.
+and a fuzzer, with cycle accounting and measurements on five benchmark kernels. Memory latency is configurable (instruction and data separately), with a direct-mapped instruction cache; the data cache
+is next. Tags: v0.1 single-cycle, v0.2 pipeline, v0.3 predictor, v0.4 return stack, v0.5 M extension, v0.6 memory
+latency, v0.7 instruction cache.
 
 ## 1. Architecture
 
@@ -58,6 +59,14 @@ the all-zeros value. Traps travel with the instruction and are reported in WB.
   port is sticky: ready once the same address has been presented for ILATENCY cycles, and ready while the address stays
   the same. The data port serves one access at a time: ready DLATENCY cycles after the request rises (or after the
   previous access completed); the read data is valid in the ready cycle and a write lands at its end.
+- Instruction cache (`icache.sv`, `ICACHE=1`, off by default): direct-mapped, `ICACHE_SETS` sets of `2^ICACHE_LINE` words,
+  between the core's fetch port and the memory's instruction port; the core's interface does not change. A hit is ready in
+  the same cycle. A miss fills the whole line from memory, one word at a time starting with the first, so with memory
+  latency L it costs words x (L + 1) cycles, after which the first word is accepted in its own cycle. A fill belongs to
+  the line it started for: if the core moves to another line meanwhile it is abandoned and restarts from the first
+  word, and a set that is only partly filled is invalid. No coherence with stores and no fence.i (programs must not
+  modify their code). The cache reports line fills started (`perf_imiss`), the core reports accepted fetches
+  (`perf_fetch`); the harness prints `icache: fetches=N misses=M`. The single-cycle core never uses the cache.
 
 **Configuration (Makefile variables)**
 
@@ -68,11 +77,12 @@ the all-zeros value. Traps travel with the instruction and are reported in WB.
 | `RAS`, `RAS_DEPTH` | `1`, `3` | return stack and jalr targets in the BTB; log2 of the stack entries |
 | `BTB_BITS` | `6` | log2 of the BTB entries |
 | `MEM_LATENCY`, `IMEM_LATENCY`, `DMEM_LATENCY` | `0` | extra cycles per memory access, for both ports or each separately; the single-cycle core always uses 0 |
+| `ICACHE`, `ICACHE_SETS`, `ICACHE_LINE` | `0`, `6`, `2` | instruction cache on/off, log2 of the sets, log2 of the words per line |
 | `MUL_BITS`, `DIV_BITS` | `4`, `2` | result bits per cycle; must divide 32 |
 
 ## 2. Verification
 
-- **Unit testbenches** for every module (`make test`, about 26 million checks): hand-derived directed cases plus random
+- **Unit testbenches** for every module (`make test`, about 36 million checks): hand-derived directed cases plus random
   cases against an independent C++ model; the decoder is also swept over every opcode/funct3/funct7 combination.
 - **Programs** (`make programs`): 12 self-checking programs, whose exit code names the first failing check.
 - **Spike co-simulation** (`make cosim`): every retired instruction (PC, word, register and memory effects) of the 12
@@ -84,6 +94,9 @@ the all-zeros value. Traps travel with the instruction and are reported in WB.
 - **Memory latency:** all programs, cosim and fuzz are repeated at latencies 1/1, 3/3, 5/5, 0/3, 3/0 and 2/5
   (instruction/data; `make waitcheck`), the wait accounting is checked exactly (data-wait = latency x memory
   accesses), and with instruction fetch at 0 a data latency L must add exactly L cycles per access (`make additive`).
+- **Instruction cache:** `make cachecheck` runs all programs, Spike and both fuzzers with the cache in four configurations
+  (tiny to 4 KiB, latencies 0 to 3); the results must not change and the fuzz totals must equal those without a cache.
+  `make icache-report` checks the cost of the fills against their formula, which no functional test can.
 - **External checks:** the decoder's opcode/funct tables against the Cornell CS 3410 reference; the hand-assembled
   `first_loop.mem` and the M encodings against the assembler. The other hand-written words in `decoder_tb.cpp` were not
   individually cross-checked (programs and Spike cover them indirectly).
@@ -112,6 +125,10 @@ the all-zeros value. Traps travel with the instruction and are reported in WB.
 | flush bubble tagged as load-use | accounting cross-check | `bench_sort`: load-use 4,181, flush 198, crosscheck MISMATCH |
 | instruction-wait bubble tagged as data-wait | waitcheck | `bench_sort`: data-wait 98,246, expected 25,458 |
 | frozen ID/EX does not re-capture operands | fuzz, instruction 0 / data 3 | 20 of 20 seeds (passes when the two latencies are equal) |
+| cache tag array read at the wrong index | icache unit test | first failure `ready (hit)` |
+| partly filled set stays valid | icache unit test | `old line is invalid after the abandoned fill`, wrong data |
+| fill not abandoned when the core hits another line | icache unit test | `mem_addr`: the fill resumes at word 1 |
+| cache ignores the memory's ready | icache report | all functional tests pass; extra/(misses x fill) falls from 0.67 / 0.95 to 0.17 / 0.21 (`first_loop`, `test_alu`) |
 
 ## 3. Cycle accounting and workloads
 
@@ -243,6 +260,39 @@ Latency 3 on one port only (total cycles):
   explanation, unverified: with a slow fetch the instructions arrive spaced apart, so a consumer never directly follows
   its load, and a flush finds empty slots whose cost is already counted as instruction wait.
 
+### 4.6 Instruction cache
+Cache of 64 sets x 4 words (1 KiB), instruction latency 3, data latency 0, so a miss costs 16 cycles. Total cycles;
+misses are line fills started, as a percentage of the accepted fetches (`make icache-report`):
+
+| Program | latency 0 | no cache | cache | misses | miss % |
+|---|---|---|---|---|---|
+| first_loop | 31 | 88 | 63 | 3 | 12.50 |
+| test_alu | 240 | 702 | 1,153 | 60 | 32.61 |
+| test_branch | 348 | 984 | 1,671 | 90 | 35.02 |
+| test_jump | 152 | 392 | 686 | 39 | 35.45 |
+| test_mem | 369 | 1,116 | 1,799 | 92 | 31.19 |
+| bench_sort | 31,408 | 108,500 | 31,662 | 23 | 0.08 |
+| bench_sieve | 16,378 | 59,492 | 16,584 | 14 | 0.09 |
+| bench_calls | 111,395 | 437,234 | 111,859 | 37 | 0.03 |
+| bench_collatz | 19,792 | 72,934 | 19,997 | 18 | 0.10 |
+| bench_ras_stress | 14,666 | 55,280 | 14,775 | 9 | 0.06 |
+| test_muldiv | 36,403 | 52,296 | 36,582 | 16 | 0.21 |
+| bench_mix_m | 126,391 | 237,452 | 126,902 | 82 | 0.20 |
+
+- Loops: the cache brings the kernels to within 0.2% to 1% of their zero-latency times (`bench_sort` 3.4x faster than
+  without a cache, `bench_calls` 3.9x).
+- Straight-line code is slower with the cache than without: the four test programs take 61% to 75% more cycles
+  (`test_alu` 702 -> 1,153). A fill of N words costs N x (L + 1) cycles and the words are then accepted one per cycle,
+  so N x (L + 2) per N instructions: 5 instead of 4 cycles per instruction at latency 3 when every word is used, and
+  worse when lines are used only partly (`test_alu`: 60 fills for 184 fetched instructions, since taken branches skip
+  words). The whole-line fill is the cost to remove.
+- The extra cycles over latency 0 are 0.86 to 0.97 of (misses x fill) for the straight-line programs, 0.69 to 0.78 for
+  most loop kernels and 0.39 for `bench_mix_m`. My explanation, unverified: fills cut short by a redirect, and fills hidden
+  behind other stalls (the multiply/divide holds). `bench_sort` has 23 misses for about 16 lines of code (unverified:
+  wrong-path lines and fills restarted after a redirect).
+- A cache that ignores the memory's ready signal passes every functional test (the data is still right); only this
+  report shows it (the ratio of `test_alu` falls from 0.95 to 0.21).
+
 ## 5. Mistakes and lessons
 - The `BYPASS` loop in the single-cycle core was found while designing it, not by a test.
 - Forwarding a load took its address: the directed programs passed, the fuzzer failed 199 of 200 seeds.
@@ -268,9 +318,14 @@ Latency 3 on one port only (total cycles):
 - The Makefile rewrite stopped creating `build/mem/`, which the memory testbench writes into; `make test` after
   `make clean` caught it.
 
+- My prediction for straight-line code under the cache was too optimistic: about a quarter more waiting, against 61% to
+  75% more cycles measured, because lines are used only partly.
+- My cycle prediction for `bench_sort` under the cache (31,680, measured 31,662) was right for the wrong reasons: 17
+  predicted misses at 16 cycles, against 23 measured at 11 cycles each.
+
 ## 6. Open items
-- Caches: the instruction cache first (the instruction side costs 3 to 9 times more than the data side), then the data
-  cache; size, associativity and line size. Next.
+- Instruction cache: pass each word to the core as it arrives (a whole-line fill costs one extra cycle per instruction),
+  size and line sweeps on a workload with larger code, associativity. Then the data cache (write policy first).
 - riscv-tests and CoreMark/Dhrystone; a larger workload for predictor and cache capacity questions.
 - CSRs and real exceptions (misaligned accesses and ecall/ebreak currently stop the core); fence is a no-op.
 - Unconfirmed explanations above (gshare vs model, return-stack depth, the 109 unattributed redirects, the gshare

@@ -16,7 +16,8 @@ measured with cycle accounting that attributes every lost cycle to a cause.
 - [x] Branch prediction: BTB, bimodal/gshare, return-address stack, checked against an offline model (`make bp`)
 - [x] M extension: iterative multiply/divide unit with configurable speed; fuzzed and benchmarked
 - [x] Memory latency model (instruction and data separately); the pipeline waits for memory
-- [ ] Parameterizable L1 caches (next)
+- [x] Instruction cache: direct-mapped, configurable size and line, miss counters
+- [ ] Data cache, associativity, a workload with larger code (next)
 - [ ] riscv-tests, CoreMark/Dhrystone
 - [ ] CSRs and exceptions
 - [ ] Stretch: superscalar / out-of-order, FPGA synthesis
@@ -49,7 +50,17 @@ Memory latency (extra cycles per access, instruction and data), pipeline IPC:
   (fill, load-use, flush, multiply/divide, instruction wait, data wait), so `cycles = instructions + bubbles` holds by
   construction; the older event counters are kept as an independent check.
 - At latency 3, a slow instruction fetch costs 3 to 9 times the cycles of a slow data access on these kernels, so the
-  instruction cache comes first.
+  instruction cache came first. With a 1 KiB cache (total cycles, instruction latency 3):
+
+| | no cache | cache |
+|---|---|---|
+| bench_sort | 108,500 | 31,662 |
+| bench_calls | 437,234 | 111,859 |
+| bench_mix_m | 237,452 | 126,902 |
+| test_alu (straight-line code) | 702 | 1,153 |
+
+  Loops get within a percent of their zero-latency time, but code that runs once gets slower, because a whole line is
+  filled before its first word is used.
 - An offline model fed with the programs' branch traces predicted the hardware's redirect counts (the trace-derived
   count equals the hardware's exactly; for bimodal the model's mispredictions plus calls and returns, to within 1 or 2).
   It also predicted that bimodal is slower than no prediction on recursive code (0.796 vs 0.802) while gshare is 5%
@@ -60,13 +71,13 @@ Memory latency (extra cycles per access, instruction and data), pipeline IPC:
 Details, caveats and the guesses that turned out wrong: `docs/design-notes.md`.
 
 ## Verification
-- **Unit testbenches** for every module (about 26 million checks): hand-derived directed cases plus random cases
+- **Unit testbenches** for every module (about 36 million checks): hand-derived directed cases plus random cases
   against an independent C++ model (`make test`).
 - **Spike co-simulation:** every retired instruction (PC, word, register and memory effects) of the 12 programs,
   230,706 instructions, is identical to Spike (`make cosim`).
 - **Fuzzing:** seeded random programs compared with Spike, with and without M instructions; 411,006 and 411,536
   instructions identical in the 500-program runs (`make fuzz`, `make fuzz FUZZ_M=m`).
-- **Mutation checks:** 21 faults planted in the RTL, among them a wrong shift, a signed/unsigned compare, a hazard check
+- **Mutation checks:** 25 faults planted in the RTL, among them a wrong shift, a signed/unsigned compare, a hazard check
   missing a source register, an unrestored predictor history, a BTB hit that ignores its tag, a broken return-stack
   repair and a multiplier held wrongly, were each caught by the intended test (table in the design notes).
 
@@ -76,7 +87,7 @@ Details, caveats and the guesses that turned out wrong: `docs/design-notes.md`.
     tb/        Verilator C++ testbenches (one per module, plus the SoC harness)
     sw/        test programs and benchmark kernels, startup code, linker script
     scripts/   bin2mem.py, cosim.py, fuzz.py, gen_random.py, gen_muldiv_test.py, bp_sim.py, perf_table.py,
-               unit.sh, check_wait.py, check_additive.py
+               unit.sh, check_wait.py, check_additive.py, cachecheck.sh, icache_report.py
     docs/      design notes
 
 ## Requirements
@@ -95,11 +106,14 @@ Verilator 5.x, a C++ compiler, Python 3, the RISC-V binutils and gcc (on Ubuntu:
     make bp              # offline branch predictor study on the benchmark kernels
     make waitcheck       # programs at several memory latencies, wait accounting checked exactly
     make additive        # with instruction fetch at 0, data latency adds exactly L cycles per access
+    make cachecheck      # programs, Spike and fuzzers with the instruction cache in four configurations
+    make icache-report   # what the cache saves, against its miss counts
     make help            # targets and variables
     make run PROG=test_alu                     # one program with a full trace
     make run PROG=first_loop ARGS=+expect=15   # check an exit code
 
 Variables, usable with any of the above: `CORE=single|pipe`, `PRED=gshare|bimodal|none`, `RAS=0|1`,
 `RAS_DEPTH=<log2 entries>`, `BTB_BITS=<log2 entries>`, `MUL_BITS=<n> DIV_BITS=<n>` (result bits per cycle),
-`MEM_LATENCY=<n>` (or `IMEM_LATENCY` and `DMEM_LATENCY` separately).
+`MEM_LATENCY=<n>` (or `IMEM_LATENCY` and `DMEM_LATENCY` separately), `ICACHE=1` with `ICACHE_SETS` and `ICACHE_LINE`
+(log2 of the sets and of the words per line).
 A program ends by storing its exit code to 0x20000000 (Spike has a built-in device at 0x10000000); 0 means pass.
