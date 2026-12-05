@@ -63,7 +63,10 @@ module core_pipe
 
   // The slot in write-back holds a bubble this cycle, and the reason it was created
   output logic        perf_bubble,
-  output logic [2:0]  perf_cause
+  output logic [2:0]  perf_cause,
+
+  // An instruction fetch is accepted into IF/ID in this cycle (the denominator of the cache miss rate)
+  output logic        perf_fetch
 );
 
   // ---- Pipeline registers ----
@@ -507,5 +510,6 @@ module core_pipe
   assign perf_mdstall = ex_hold && !mem_freeze;
   assign perf_bubble  = !mem_wb.valid;
   assign perf_cause   = c_memwb;
+  assign perf_fetch   = fetch_accept;
 
 endmodule
