@@ -60,7 +60,9 @@ Memory latency (extra cycles per access, instruction and data), pipeline IPC:
 | test_alu (straight-line code) | 702 | 1,153 |
 
   Loops get within a percent of their zero-latency time, but code that runs once gets slower, because a whole line is
-  filled before its first word is used.
+  filled before its first word is used. A 4 KB loop in a 1 KiB cache is 25% slower than no cache (80,356 against 64,186
+  cycles) and 3.2x faster once the cache holds it (20,116); line size does not help with this memory, because every word
+  costs the same to fetch.
 - An offline model fed with the programs' branch traces predicted the hardware's redirect counts (the trace-derived
   count equals the hardware's exactly; for bimodal the model's mispredictions plus calls and returns, to within 1 or 2).
   It also predicted that bimodal is slower than no prediction on recursive code (0.796 vs 0.802) while gshare is 5%
@@ -87,7 +89,8 @@ Details, caveats and the guesses that turned out wrong: `docs/design-notes.md`.
     tb/        Verilator C++ testbenches (one per module, plus the SoC harness)
     sw/        test programs and benchmark kernels, startup code, linker script
     scripts/   bin2mem.py, cosim.py, fuzz.py, gen_random.py, gen_muldiv_test.py, bp_sim.py, perf_table.py,
-               unit.sh, check_wait.py, check_additive.py, cachecheck.sh, icache_report.py
+               unit.sh, check_wait.py, check_additive.py, cachecheck.sh, icache_report.py, icache_sweep.py,
+               gen_bigloop.py
     docs/      design notes
 
 ## Requirements
@@ -108,6 +111,7 @@ Verilator 5.x, a C++ compiler, Python 3, the RISC-V binutils and gcc (on Ubuntu:
     make additive        # with instruction fetch at 0, data latency adds exactly L cycles per access
     make cachecheck      # programs, Spike and fuzzers with the instruction cache in four configurations
     make icache-report   # what the cache saves, against its miss counts
+    python3 scripts/icache_sweep.py 3 bench_bigloop test_alu   # cache size x line size sweep (slow)
     make help            # targets and variables
     make run PROG=test_alu                     # one program with a full trace
     make run PROG=first_loop ARGS=+expect=15   # check an exit code
