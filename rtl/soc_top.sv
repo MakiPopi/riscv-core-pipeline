@@ -14,7 +14,8 @@ module soc_top #(
   parameter int DMEM_LATENCY     = 0,  // extra cycles per data access
   parameter int ICACHE_ENABLE    = 0,  // 1: instruction cache between the core and the memory
   parameter int ICACHE_SETS_LOG2 = 6,
-  parameter int ICACHE_LINE_LOG2 = 2
+  parameter int ICACHE_LINE_LOG2 = 2,
+  parameter int ICACHE_WORD_FILL = 0   // 0: a miss fills the whole line, 1: only the word asked for
   /* verilator lint_on UNUSEDPARAM */
 ) (
   input  logic        clk,
@@ -98,7 +99,7 @@ module soc_top #(
 
   // The instruction side: straight to the memory, or through the cache
   if (CACHED) begin : g_icache
-    icache #(.SETS_LOG2(ICACHE_SETS_LOG2), .LINE_LOG2(ICACHE_LINE_LOG2)) u_icache (
+    icache #(.SETS_LOG2(ICACHE_SETS_LOG2), .LINE_LOG2(ICACHE_LINE_LOG2), .WORD_FILL(ICACHE_WORD_FILL)) u_icache (
       .clk(clk), .rst(rst),
       .addr(imem_addr), .rdata(imem_rdata), .ready(imem_ready),
       .mem_addr(mem_iaddr), .mem_rdata(mem_irdata), .mem_ready(mem_iready),

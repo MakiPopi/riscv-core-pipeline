@@ -7,6 +7,7 @@ For every configuration it builds the SoC (data latency 0), runs every program a
 table per program: total cycles and, in brackets, the line fills started per 100 accepted fetches. The runs without a
 cache (latency 0 and the given latency) are printed for reference.
 """
+import os
 import re
 import subprocess
 import sys
@@ -58,6 +59,13 @@ def main():
                 cycles, _instr, fetches, misses = grid[(size, line)][p]
                 cells.append(f"{cycles:9d} ({100.0 * misses / fetches:5.2f})".rjust(22))
             print(f"{size:>10d} B" + "".join(cells))
+
+    if os.environ.get("ICACHE_FILL") == "1":      # a word-granular cache must never be (noticeably) slower than none
+        slower = [(p, size, 1 << line, grid[(size, line)][p][0], nocache[p][0])
+                  for p in programs for size in SIZES for line in LINES
+                  if grid[(size, line)][p][0] > nocache[p][0] * 1.002]
+        print("\nword-fill cells more than 0.2% slower than no cache (program, bytes, words, cycles, no cache):",
+              slower or "none")
 
 
 main()
