@@ -30,6 +30,8 @@ DMEM_LATENCY ?= $(MEM_LATENCY)
 ICACHE      ?= 0
 ICACHE_SETS ?= 6
 ICACHE_LINE ?= 2
+# fill policy: 0 = a miss fills the whole line, 1 = a miss fetches only the word that was asked for
+ICACHE_FILL ?= 0
 
 PIPELINED := $(if $(filter pipe,$(CORE)),1,0)
 BP_ENABLE := $(if $(filter none,$(PRED)),0,1)
@@ -40,7 +42,7 @@ SOC_PARAMS := -GPIPELINED=$(PIPELINED) -GBP_ENABLE=$(BP_ENABLE) -GBP_INDEX_BITS=
               -GBP_HIST_BITS=$(BP_HIST) -GBTB_INDEX_BITS=$(BTB_BITS) -GRAS_ENABLE=$(RAS) \
               -GRAS_DEPTH_LOG2=$(RAS_DEPTH) -GMUL_BITS=$(MUL_BITS) -GDIV_BITS=$(DIV_BITS) \
               -GIMEM_LATENCY=$(IMEM_LATENCY) -GDMEM_LATENCY=$(DMEM_LATENCY) \
-              -GICACHE_ENABLE=$(ICACHE) -GICACHE_SETS_LOG2=$(ICACHE_SETS) -GICACHE_LINE_LOG2=$(ICACHE_LINE)
+              -GICACHE_ENABLE=$(ICACHE) -GICACHE_SETS_LOG2=$(ICACHE_SETS) -GICACHE_LINE_LOG2=$(ICACHE_LINE) -GICACHE_WORD_FILL=$(ICACHE_FILL)
 
 # ------------------------------------------------------------------ RTL file lists (packages first)
 PKGS     := rtl/alu_pkg.sv rtl/decode_pkg.sv rtl/pipe_pkg.sv
@@ -204,12 +206,15 @@ help:
 > @echo "targets: test lint lint-pipe programs cosim fuzz perf perf-table bp waitcheck additive cachecheck icache-report clean"
 > @echo "         run PROG=<name>, and the unit tests: $(UNIT_TESTS)"
 > @echo "variables (see the top of the Makefile): CORE PRED RAS RAS_DEPTH BTB_BITS MUL_BITS DIV_BITS"
-> @echo "         MEM_LATENCY IMEM_LATENCY DMEM_LATENCY ICACHE ICACHE_SETS ICACHE_LINE FUZZ_FIRST FUZZ_COUNT FUZZ_ITEMS FUZZ_M"
+> @echo "         MEM_LATENCY IMEM_LATENCY DMEM_LATENCY ICACHE ICACHE_SETS ICACHE_LINE ICACHE_FILL FUZZ_FIRST FUZZ_COUNT FUZZ_ITEMS FUZZ_M"
 
 .PHONY: test $(UNIT_TESTS) lint lint-pipe soc run programs cosim fuzz perf perf-table bp waitcheck additive cachecheck icache-report clean help
 
 icache:
-> @for c in "SETS_LOG2=1 LINE_LOG2=1" "SETS_LOG2=2 LINE_LOG2=2" "SETS_LOG2=4 LINE_LOG2=2" "SETS_LOG2=3 LINE_LOG2=3"; do \
+> @for c in "SETS_LOG2=1 LINE_LOG2=1 WORD_FILL=0" "SETS_LOG2=2 LINE_LOG2=2 WORD_FILL=0" \
+>   "SETS_LOG2=4 LINE_LOG2=2 WORD_FILL=0" "SETS_LOG2=3 LINE_LOG2=3 WORD_FILL=0" \
+>   "SETS_LOG2=1 LINE_LOG2=1 WORD_FILL=1" "SETS_LOG2=2 LINE_LOG2=2 WORD_FILL=1" \
+>   "SETS_LOG2=4 LINE_LOG2=2 WORD_FILL=1" "SETS_LOG2=3 LINE_LOG2=3 WORD_FILL=1"; do \
 >   $(UNIT) icache icache tb/icache_tb.cpp rtl/icache.sv $$c || exit 1; done
 
 # the instruction cache changes timing, never results: programs, Spike and the fuzzers in several configurations

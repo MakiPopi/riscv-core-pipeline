@@ -7,6 +7,7 @@ usage: icache_report.py <instruction latency> <log2 sets> <log2 words per line> 
 A miss keeps the core waiting words-per-line x (latency + 1) cycles ("fill"), so the extra cycles over the run
 without latency should be close to misses x fill (a little less where the wait overlaps another stall).
 """
+import os
 import re
 import subprocess
 import sys
@@ -23,7 +24,8 @@ def measure(*args):
 
 def main():
     lat, sets, line = map(int, sys.argv[1:4])
-    fill = (1 << line) * (lat + 1)
+    word = os.environ.get("ICACHE_FILL") == "1"          # word-granular fill: a miss costs L cycles, not a whole line
+    fill = lat if word else (1 << line) * (lat + 1)
     zero = measure("IMEM_LATENCY=0", "ICACHE=0")
     nocache = measure(f"IMEM_LATENCY={lat}", "ICACHE=0")
     cached = measure(f"IMEM_LATENCY={lat}", "ICACHE=1", f"ICACHE_SETS={sets}", f"ICACHE_LINE={line}")
