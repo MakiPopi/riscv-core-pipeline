@@ -4,7 +4,7 @@ State of the project: an RV32IM core in two versions (a single-cycle baseline, a
 prediction, a return-address stack and an iterative multiply/divide unit), checked against Spike with directed programs
 and a fuzzer, with cycle accounting and measurements on five benchmark kernels. Memory latency is configurable (instruction and data separately), with a direct-mapped instruction cache; the data cache
 is next. Tags: v0.1 single-cycle, v0.2 pipeline, v0.3 predictor, v0.4 return stack, v0.5 M extension, v0.6 memory
-latency, v0.7 instruction cache.
+latency, v0.7 instruction cache, v0.8 word-granular fill.
 
 ## 1. Architecture
 
@@ -67,6 +67,11 @@ the all-zeros value. Traps travel with the instruction and are reported in WB.
   word, and a set that is only partly filled is invalid. No coherence with stores and no fence.i (programs must not
   modify their code). The cache reports line fills started (`perf_imiss`), the core reports accepted fetches
   (`perf_fetch`); the harness prints `icache: fetches=N misses=M`. The single-cycle core never uses the cache.
+- Word-granular fill (`ICACHE_FILL=1`, `WORD_FILL=1`): one valid bit per word; a miss fetches only the word that was asked
+  for and passes it to the core in the cycle it arrives, so a miss costs L cycles (what an access without a cache costs)
+  and a hit costs nothing; a miss in another line of the same set replaces the tag and clears the other words. The
+  whole-line fill stays the default. `perf_imiss` then counts word requests started, including wrong-path ones that a
+  redirect abandons, so misses per fetch can exceed 100%.
 
 **Configuration (Makefile variables)**
 
@@ -78,11 +83,12 @@ the all-zeros value. Traps travel with the instruction and are reported in WB.
 | `BTB_BITS` | `6` | log2 of the BTB entries |
 | `MEM_LATENCY`, `IMEM_LATENCY`, `DMEM_LATENCY` | `0` | extra cycles per memory access, for both ports or each separately; the single-cycle core always uses 0 |
 | `ICACHE`, `ICACHE_SETS`, `ICACHE_LINE` | `0`, `6`, `2` | instruction cache on/off, log2 of the sets, log2 of the words per line |
+| `ICACHE_FILL` | `0` | cache fill policy: 0 = a miss fills the whole line, 1 = a miss fetches only the word asked for |
 | `MUL_BITS`, `DIV_BITS` | `4`, `2` | result bits per cycle; must divide 32 |
 
 ## 2. Verification
 
-- **Unit testbenches** for every module (`make test`, about 36 million checks): hand-derived directed cases plus random
+- **Unit testbenches** for every module (`make test`, about 47 million checks): hand-derived directed cases plus random
   cases against an independent C++ model; the decoder is also swept over every opcode/funct3/funct7 combination.
 - **Programs** (`make programs`): 12 self-checking programs, whose exit code names the first failing check.
 - **Spike co-simulation** (`make cosim`): every retired instruction (PC, word, register and memory effects) of the 12
@@ -94,7 +100,7 @@ the all-zeros value. Traps travel with the instruction and are reported in WB.
 - **Memory latency:** all programs, cosim and fuzz are repeated at latencies 1/1, 3/3, 5/5, 0/3, 3/0 and 2/5
   (instruction/data; `make waitcheck`), the wait accounting is checked exactly (data-wait = latency x memory
   accesses), and with instruction fetch at 0 a data latency L must add exactly L cycles per access (`make additive`).
-- **Instruction cache:** `make cachecheck` runs all programs, Spike and both fuzzers with the cache in four configurations
+- **Instruction cache:** `make cachecheck` runs all programs, Spike and both fuzzers with the cache in seven configurations (both fill policies)
   (tiny to 4 KiB, latencies 0 to 3); the results must not change and the fuzz totals must equal those without a cache.
   `make icache-report` checks the cost of the fills against their formula, which no functional test can.
 - **External checks:** the decoder's opcode/funct tables against the Cornell CS 3410 reference; the hand-assembled
@@ -129,6 +135,10 @@ the all-zeros value. Traps travel with the instruction and are reported in WB.
 | partly filled set stays valid | icache unit test | `old line is invalid after the abandoned fill`, wrong data |
 | fill not abandoned when the core hits another line | icache unit test | `mem_addr`: the fill resumes at word 1 |
 | cache ignores the memory's ready | icache report | all functional tests pass; extra/(misses x fill) falls from 0.67 / 0.95 to 0.17 / 0.21 (`first_loop`, `test_alu`) |
+| word fill: a word hits when only the tag matches | icache unit test | `miss_start` and `rdata`: the neighbour word wrongly hits |
+| word fill: a miss is not passed on when it arrives | icache unit test | `ready` fails at the first cold miss, at every latency |
+| word fill: a word stored before the memory delivers it | icache unit test | passes at latency 0, fails from latency 1 (`ready` one cycle early) |
+| word fill: a conflict keeps the old line's other words | icache unit test | `miss_start` and wrong `rdata` |
 
 ## 3. Cycle accounting and workloads
 
@@ -308,7 +318,7 @@ redirects (my explanation, unverified: gshare needs about ten iterations for its
 - A sharp knee at the size of the loop: below it every line misses on every pass, 5 cycles per instruction, which is 25%
   slower than no cache; above it only the cold misses remain (4 cycles per code word) and the loop runs 3.2x faster than
   without a cache. The fill-formula predictions (64,156 / 20,105 / 80,195 cycles) were within 0.05% to 0.5%. The small dip
-  at 2 KiB is unexplained (my guess: a few sets are not overwritten before the next pass reuses them).
+  at 2 KiB is explained exactly in 4.8: the tail of the loop survives the second half's pass.
 - `test_alu` (code that runs once): the cache size makes no difference from 512 B to 8 KiB; the line size does: 1,010 /
   1,153 / 1,182 cycles for 2, 4 and 8-word lines against 702 without a cache (latency 0: 240). The fill cost is about 4
   cycles per word of code span (fills x words x 4 is roughly 995, 960 and 928 cycles), including the words that taken
@@ -317,6 +327,37 @@ redirects (my explanation, unverified: gshare needs about ten iterations for its
   differs (126,967), so its code is under 512 bytes.
 - With this memory (every word costs L + 1 cycles, no bursts) a whole-line fill cannot beat fetching the words one at a
   time on first touch; it only wins through reuse, so line size cannot help until the memory has a burst mode.
+
+### 4.8 Word-granular fill (`ICACHE_FILL=1`)
+Instruction latency 3, data latency 0, `ICACHE_FILL=1 python3 scripts/icache_sweep.py 3 bench_bigloop test_alu bench_mix_m`.
+Cycles (word requests started per 100 fetches):
+
+| bench_bigloop (no cache 64,186) | 2-word lines | 4-word lines | 8-word lines |
+|---|---|---|---|
+| 512 B and 1 KiB | 64,186 (100.09) | 64,186 (100.09) | 64,186 (100.09) |
+| 2 KiB | 63,196 (98.03) | 63,286 (98.22) | 63,466 (98.59) |
+| 4 KiB and 8 KiB | 19,096 (6.37) | 19,096 (6.37) | 19,096 (6.37) |
+
+`test_alu`: 702 cycles (127.27) at every size and line size; `bench_mix_m`: 126,770 (0.46) at every size and line size.
+Against the whole-line fill (4-word lines) and no cache:
+
+| | whole line | word fill | no cache |
+|---|---|---|---|
+| bench_bigloop, cache holds the loop | 20,116 | 19,096 | 64,186 |
+| bench_bigloop, 1 KiB cache | 80,356 | 64,186 | 64,186 |
+| test_alu | 1,153 | 702 | 702 |
+| bench_mix_m | 126,902 | 126,770 | 237,452 |
+
+- The word fill is never slower than no cache (the sweep checks every cell: none is more than 0.2% slower) and keeps the
+  whole gain from reuse: a miss costs L = 3 cycles instead of L + 1, so cold code costs 3 cycles per word instead of 4.
+  Predicted 19,159 after a correction (see lessons), measured 19,096.
+- Cache size and line size matter only through conflicts: identical results for every line size above the knee, and
+  below it. The dip at 2 KiB is exact: the loop is 1,002 words, the cache holds 512, so the second half of a pass
+  overwrites everything except cache offsets 490-511; the whole lines inside that region survive and hit on the next
+  15 passes: 22, 20 and 16 words, a saving of 3 cycles per hit (word fill) or 4 (line fill), which gives 990 / 900 / 720
+  and 1,320 / 1,200 / 960 cycles, the six measured savings to the cycle.
+- This policy gives up spatial locality, and with a memory where every word costs the same there was none to gain. A
+  burst-capable memory is the next step.
 
 ## 5. Mistakes and lessons
 - The `BYPASS` loop in the single-cycle core was found while designing it, not by a test.
@@ -351,9 +392,15 @@ redirects (my explanation, unverified: gshare needs about ten iterations for its
 - I expected the whole-line fill to cost one cycle per instruction on code that runs once; the sweep shows the larger part
   is fetching words that taken branches skip: the fill cost follows the code span, not the executed words.
 
+- My first prediction for the word fill (20,116 above the knee) gave each cold word the whole-line cost of L + 1 = 4 cycles;
+  in the word fill the arrival cycle is also the accept cycle, so a miss costs L = 3 (19,159, measured 19,096). I caught
+  the error before running the sweep.
+- The miss counter of the word fill counts word requests, including wrong-path ones that a redirect abandons, so it
+  reached 127% of the accepted fetches on `test_alu`.
+
 ## 6. Open items
-- Instruction cache: a word-granular fill (each word reaches the core as it arrives; never worse than no cache), a memory
-  with a burst mode so that line size can matter, associativity, a larger workload (CoreMark). Then the data cache.
+- Instruction cache: a memory with a burst mode so that the line fill and line size can pay off, associativity, a larger
+  workload (CoreMark). Then the data cache (write policy first).
 - riscv-tests and CoreMark/Dhrystone; a larger workload for predictor and cache capacity questions.
 - CSRs and real exceptions (misaligned accesses and ecall/ebreak currently stop the core); fence is a no-op.
 - Unconfirmed explanations above (gshare vs model, return-stack depth, the 109 unattributed redirects, the gshare
