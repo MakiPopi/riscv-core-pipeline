@@ -356,6 +356,26 @@ Against the whole-line fill (4-word lines) and no cache:
   overwrites everything except cache offsets 490-511; the whole lines inside that region survive and hit on the next
   15 passes: 22, 20 and 16 words, a saving of 3 cycles per hit (word fill) or 4 (line fill), which gives 990 / 900 / 720
   and 1,320 / 1,200 / 960 cycles, the six measured savings to the cycle.
+All programs, 1 KiB cache with 4-word lines, instruction latency 3 (`ICACHE_FILL=1 make icache-report`):
+
+| Program | latency 0 | no cache | word fill | word requests per 100 fetches |
+|---|---|---|---|---|
+| first_loop | 31 | 88 | 52 | 63.16 |
+| test_alu | 240 | 702 | 702 | 127.27 |
+| test_branch | 348 | 984 | 984 | 131.60 |
+| test_jump | 152 | 392 | 392 | 134.94 |
+| test_mem | 369 | 1,116 | 1,116 | 123.69 |
+| bench_sort | 31,408 | 108,500 | 31,587 | 0.38 |
+| bench_sieve | 16,378 | 59,492 | 16,527 | 0.45 |
+| bench_calls | 111,395 | 437,234 | 111,736 | 0.12 |
+| bench_collatz | 19,792 | 72,934 | 19,936 | 0.30 |
+| bench_ras_stress | 14,666 | 55,280 | 14,735 | 0.46 |
+| test_muldiv | 36,403 | 52,296 | 36,486 | 0.75 |
+| bench_mix_m | 126,391 | 237,452 | 126,770 | 0.46 |
+
+The straight-line programs equal their no-cache numbers exactly, and the loop kernels are within 0.2% to 0.9% of their
+zero-latency times.
+
 - This policy gives up spatial locality, and with a memory where every word costs the same there was none to gain. A
   burst-capable memory is the next step.
 
