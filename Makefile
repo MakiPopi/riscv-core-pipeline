@@ -26,6 +26,9 @@ DIV_BITS ?= 2
 MEM_LATENCY  ?= 0
 IMEM_LATENCY ?= $(MEM_LATENCY)
 DMEM_LATENCY ?= $(MEM_LATENCY)
+# extra cycles of an instruction fetch that continues a burst (only the whole-line cache asks for bursts; at most
+# IMEM_LATENCY; the default, the same as the latency, means no burst advantage)
+IMEM_BURST ?= $(IMEM_LATENCY)
 # instruction cache (pipeline only, direct-mapped): 1 = on, log2 of the sets, log2 of the words per line
 ICACHE      ?= 0
 ICACHE_SETS ?= 6
@@ -42,7 +45,8 @@ SOC_PARAMS := -GPIPELINED=$(PIPELINED) -GBP_ENABLE=$(BP_ENABLE) -GBP_INDEX_BITS=
               -GBP_HIST_BITS=$(BP_HIST) -GBTB_INDEX_BITS=$(BTB_BITS) -GRAS_ENABLE=$(RAS) \
               -GRAS_DEPTH_LOG2=$(RAS_DEPTH) -GMUL_BITS=$(MUL_BITS) -GDIV_BITS=$(DIV_BITS) \
               -GIMEM_LATENCY=$(IMEM_LATENCY) -GDMEM_LATENCY=$(DMEM_LATENCY) \
-              -GICACHE_ENABLE=$(ICACHE) -GICACHE_SETS_LOG2=$(ICACHE_SETS) -GICACHE_LINE_LOG2=$(ICACHE_LINE) -GICACHE_WORD_FILL=$(ICACHE_FILL)
+              -GICACHE_ENABLE=$(ICACHE) -GICACHE_SETS_LOG2=$(ICACHE_SETS) -GICACHE_LINE_LOG2=$(ICACHE_LINE) -GICACHE_WORD_FILL=$(ICACHE_FILL) \
+              -GIMEM_BURST=$(IMEM_BURST)
 
 # ------------------------------------------------------------------ RTL file lists (packages first)
 PKGS     := rtl/alu_pkg.sv rtl/decode_pkg.sv rtl/pipe_pkg.sv
@@ -53,7 +57,7 @@ PIPE_RTL := $(PKGS) $(DATAPATH) $(PREDICT) rtl/muldiv.sv rtl/core_pipe.sv
 SOC_RTL  := $(PKGS) $(DATAPATH) $(PREDICT) rtl/muldiv.sv rtl/core.sv rtl/core_pipe.sv rtl/icache.sv rtl/mem.sv rtl/soc_top.sv
 
 # ------------------------------------------------------------------ unit tests (scripts/unit.sh)
-UNIT_TESTS := alu regfile decoder branch_cmp lsu mem bpred btb ras muldiv memlat icache
+UNIT_TESTS := alu regfile decoder branch_cmp lsu mem bpred btb ras muldiv memlat icache membrst
 
 test: $(UNIT_TESTS)
 
@@ -225,3 +229,7 @@ cachecheck:
 REPORT_LATENCY ?= 3
 icache-report:
 > python3 scripts/icache_report.py $(REPORT_LATENCY) $(ICACHE_SETS) $(ICACHE_LINE)
+
+membrst:
+> @for c in "LATENCY=3 IBURST=0" "LATENCY=3 IBURST=1" "LATENCY=4 IBURST=2" "LATENCY=2 IBURST=2" "LATENCY=1 IBURST=0"; do \
+>   $(UNIT) membrst mem tb/membrst_tb.cpp rtl/mem.sv $$c || exit 1; done

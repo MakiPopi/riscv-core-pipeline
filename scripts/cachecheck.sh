@@ -1,13 +1,15 @@
 #!/bin/bash
 # Run every program, Spike and the fuzzers with the instruction cache in several configurations
-# (sets log2, line log2, instruction latency, data latency, fill policy 0 = whole line / 1 = word).
-# A cache changes timing and never results, so every check must pass, and the fuzz totals (retired instructions) must
-# equal those without a cache: 45405 and 45409.
+# (sets log2, line log2, instruction latency, data latency, fill policy 0 = whole line / 1 = word, instruction burst latency
+# or - for the default, the same as the latency). A cache changes timing and never results, so every check must pass, and the
+# fuzz totals (retired instructions) must equal those without a cache: 45405 and 45409.
 cd "$(dirname "$0")/.." || exit 1
 status=0
-for cfg in "1 1 1 0 0" "2 2 3 3 0" "4 2 0 3 0" "6 3 2 1 0" "1 1 1 2 1" "2 2 3 3 1" "4 3 0 3 1"; do
+for cfg in "1 1 1 0 0 -" "2 2 3 3 0 -" "4 2 0 3 0 -" "6 3 2 1 0 -" "1 1 1 2 1 -" "2 2 3 3 1 -" "4 3 0 3 1 -" \
+           "2 2 3 3 0 0" "4 3 3 0 0 1" "6 2 2 1 0 0"; do
   set -- $cfg
   args="ICACHE=1 ICACHE_SETS=$1 ICACHE_LINE=$2 IMEM_LATENCY=$3 DMEM_LATENCY=$4 ICACHE_FILL=$5"
+  [ "$6" != "-" ] && args="$args IMEM_BURST=$6"
   echo "== $args =="
   make -s programs $args > /tmp/cc_programs.txt 2>&1
   make -s cosim $args > /tmp/cc_cosim.txt 2>&1

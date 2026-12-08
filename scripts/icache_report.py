@@ -25,7 +25,8 @@ def measure(*args):
 def main():
     lat, sets, line = map(int, sys.argv[1:4])
     word = os.environ.get("ICACHE_FILL") == "1"          # word-granular fill: a miss costs L cycles, not a whole line
-    fill = lat if word else (1 << line) * (lat + 1)
+    burst = int(os.environ.get("IMEM_BURST", lat))        # latency of a word that continues a burst
+    fill = lat if word else (lat + 1) + ((1 << line) - 1) * (burst + 1)
     zero = measure("IMEM_LATENCY=0", "ICACHE=0")
     nocache = measure(f"IMEM_LATENCY={lat}", "ICACHE=0")
     cached = measure(f"IMEM_LATENCY={lat}", "ICACHE=1", f"ICACHE_SETS={sets}", f"ICACHE_LINE={line}")

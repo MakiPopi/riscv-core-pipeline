@@ -30,6 +30,7 @@ module icache #(
 
   // Memory side: the memory's instruction port (sticky: ready once the address has been presented for its latency)
   output logic [31:2] mem_addr,
+  output logic        mem_seq,     // this word continues the burst of the previous one (whole-line fill, words 1 and up)
   input  logic [31:0] mem_rdata,
   input  logic        mem_ready,
 
@@ -75,6 +76,7 @@ module icache #(
     assign idx        = cont ? fidx_q : '0;
     assign last       = &idx;
     assign mem_addr   = {line, idx};
+    assign mem_seq    = cont && (idx != '0);
     assign miss_start = !rst && !hit && !cont;
 
     always_ff @(posedge clk) begin
@@ -112,6 +114,7 @@ module icache #(
     assign ready      = hit || mem_ready;                 // a miss passes the word on in the cycle it arrives
     assign rdata      = hit ? data[{set, off}] : mem_rdata;
     assign mem_addr   = addr;
+    assign mem_seq    = 1'b0;
     assign miss_start = !rst && !hit && !(waiting_q && waddr_q == addr);
 
     always_ff @(posedge clk) begin
