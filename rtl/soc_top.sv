@@ -11,6 +11,7 @@ module soc_top #(
   parameter int MUL_BITS         = 4,
   parameter int DIV_BITS         = 2,
   parameter int IMEM_LATENCY     = 0,  // extra cycles per instruction fetch
+  parameter int IMEM_BURST       = IMEM_LATENCY,  // extra cycles of a fetch that continues a burst (at most IMEM_LATENCY)
   parameter int DMEM_LATENCY     = 0,  // extra cycles per data access
   parameter int ICACHE_ENABLE    = 0,  // 1: instruction cache between the core and the memory
   parameter int ICACHE_SETS_LOG2 = 6,
@@ -46,6 +47,7 @@ module soc_top #(
   // The single-cycle core cannot wait for memory, so it always runs with latency 0 and without the cache
   localparam int ILAT = (PIPELINED != 0) ? IMEM_LATENCY : 0;
   localparam int DLAT = (PIPELINED != 0) ? DMEM_LATENCY : 0;
+  localparam int IBU  = (PIPELINED != 0) ? IMEM_BURST : 0;
   localparam bit CACHED = (PIPELINED != 0) && (ICACHE_ENABLE != 0);
 
   logic [31:2] imem_addr, dmem_addr;       // what the core asks for
@@ -58,6 +60,7 @@ module soc_top #(
   logic [31:2] mem_iaddr;                  // what reaches the memory's instruction port
   logic [31:0] mem_irdata;
   logic        mem_iready;
+  logic        mem_iseq;                   // the fetch continues a burst
 
   if (PIPELINED != 0) begin : g_pipe
     core_pipe #(
@@ -102,19 +105,20 @@ module soc_top #(
     icache #(.SETS_LOG2(ICACHE_SETS_LOG2), .LINE_LOG2(ICACHE_LINE_LOG2), .WORD_FILL(ICACHE_WORD_FILL)) u_icache (
       .clk(clk), .rst(rst),
       .addr(imem_addr), .rdata(imem_rdata), .ready(imem_ready),
-      .mem_addr(mem_iaddr), .mem_rdata(mem_irdata), .mem_ready(mem_iready),
+      .mem_addr(mem_iaddr), .mem_seq(mem_iseq), .mem_rdata(mem_irdata), .mem_ready(mem_iready),
       .miss_start(perf_imiss)
     );
   end else begin : g_nocache
     assign mem_iaddr  = imem_addr;
+    assign mem_iseq   = 1'b0;
     assign imem_rdata = mem_irdata;
     assign imem_ready = mem_iready;
     assign perf_imiss = 1'b0;
   end
 
-  mem #(.BASE(BASE), .ILATENCY(ILAT), .DLATENCY(DLAT)) u_mem (
+  mem #(.BASE(BASE), .ILATENCY(ILAT), .DLATENCY(DLAT), .IBURST(IBU)) u_mem (
     .clk(clk), .rst(rst),
-    .iaddr(mem_iaddr), .irdata(mem_irdata), .iready(mem_iready),
+    .iaddr(mem_iaddr), .iseq(mem_iseq), .irdata(mem_irdata), .iready(mem_iready),
     .dreq(dmem_req), .daddr(dmem_addr), .dbe(dmem_be), .dwdata(dmem_wdata), .drdata(dmem_rdata),
     .dready(dmem_ready)
   );

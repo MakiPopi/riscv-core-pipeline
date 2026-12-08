@@ -4,7 +4,7 @@ State of the project: an RV32IM core in two versions (a single-cycle baseline, a
 prediction, a return-address stack and an iterative multiply/divide unit), checked against Spike with directed programs
 and a fuzzer, with cycle accounting and measurements on five benchmark kernels. Memory latency is configurable (instruction and data separately), with a direct-mapped instruction cache; the data cache
 is next. Tags: v0.1 single-cycle, v0.2 pipeline, v0.3 predictor, v0.4 return stack, v0.5 M extension, v0.6 memory
-latency, v0.7 instruction cache, v0.8 word-granular fill.
+latency, v0.7 instruction cache, v0.8 word-granular fill, v0.9 burst-mode memory.
 
 ## 1. Architecture
 
@@ -72,6 +72,12 @@ the all-zeros value. Traps travel with the instruction and are reported in WB.
   and a hit costs nothing; a miss in another line of the same set replaces the tag and clears the other words. The
   whole-line fill stays the default. `perf_imiss` then counts word requests started, including wrong-path ones that a
   redirect abandons, so misses per fetch can exceed 100%.
+- Burst mode (`IBURST`, input `iseq` of the memory's instruction port): a word whose address follows the previous word,
+  when the requester asks for it (`iseq`) and the previous word was delivered, costs `IBURST` extra cycles instead of
+  `ILATENCY`; the latency of a word is fixed when it starts. The default `IBURST = ILATENCY` means no burst advantage.
+  Only the whole-line cache asks for bursts (words 1 to N-1 of a fill, `mem_seq`), so a fill costs (L + 1) + (N - 1)(B + 1)
+  not-ready cycles, and the core's direct fetch and the word-fill cache are unchanged. This models a memory with a burst
+  interface for cache fills, not one that makes all sequential fetches cheap.
 
 **Configuration (Makefile variables)**
 
@@ -84,11 +90,12 @@ the all-zeros value. Traps travel with the instruction and are reported in WB.
 | `MEM_LATENCY`, `IMEM_LATENCY`, `DMEM_LATENCY` | `0` | extra cycles per memory access, for both ports or each separately; the single-cycle core always uses 0 |
 | `ICACHE`, `ICACHE_SETS`, `ICACHE_LINE` | `0`, `6`, `2` | instruction cache on/off, log2 of the sets, log2 of the words per line |
 | `ICACHE_FILL` | `0` | cache fill policy: 0 = a miss fills the whole line, 1 = a miss fetches only the word asked for |
+| `IMEM_BURST` | `IMEM_LATENCY` | extra cycles of an instruction fetch that continues a burst (at most `IMEM_LATENCY`); only the whole-line cache asks for bursts |
 | `MUL_BITS`, `DIV_BITS` | `4`, `2` | result bits per cycle; must divide 32 |
 
 ## 2. Verification
 
-- **Unit testbenches** for every module (`make test`, about 47 million checks): hand-derived directed cases plus random
+- **Unit testbenches** for every module (`make test`, about 69 million checks): hand-derived directed cases plus random
   cases against an independent C++ model; the decoder is also swept over every opcode/funct3/funct7 combination.
 - **Programs** (`make programs`): 12 self-checking programs, whose exit code names the first failing check.
 - **Spike co-simulation** (`make cosim`): every retired instruction (PC, word, register and memory effects) of the 12
@@ -100,7 +107,7 @@ the all-zeros value. Traps travel with the instruction and are reported in WB.
 - **Memory latency:** all programs, cosim and fuzz are repeated at latencies 1/1, 3/3, 5/5, 0/3, 3/0 and 2/5
   (instruction/data; `make waitcheck`), the wait accounting is checked exactly (data-wait = latency x memory
   accesses), and with instruction fetch at 0 a data latency L must add exactly L cycles per access (`make additive`).
-- **Instruction cache:** `make cachecheck` runs all programs, Spike and both fuzzers with the cache in seven configurations (both fill policies)
+- **Instruction cache:** `make cachecheck` runs all programs, Spike and both fuzzers with the cache in ten configurations (both fill policies, with and without a burst-mode memory)
   (tiny to 4 KiB, latencies 0 to 3); the results must not change and the fuzz totals must equal those without a cache.
   `make icache-report` checks the cost of the fills against their formula, which no functional test can.
 - **External checks:** the decoder's opcode/funct tables against the Cornell CS 3410 reference; the hand-assembled
@@ -139,6 +146,11 @@ the all-zeros value. Traps travel with the instruction and are reported in WB.
 | word fill: a miss is not passed on when it arrives | icache unit test | `ready` fails at the first cold miss, at every latency |
 | word fill: a word stored before the memory delivers it | icache unit test | passes at latency 0, fails from latency 1 (`ready` one cycle early) |
 | word fill: a conflict keeps the old line's other words | icache unit test | `miss_start` and wrong `rdata` |
+| burst granted after a word that was not delivered | membrst unit test | `after a word that was not ready: the full latency` (got 0, expected 3) |
+| any new address counts as the next word | membrst unit test | `asked for but not sequential: the full latency` (got 0, expected 3) |
+| burst latency forgotten after the first cycle | membrst unit test | `a burst continues after a pause on a ready word` (got 3, expected 0), in the directed part |
+| cache asks for a burst on the first word too | icache unit test | `mem_seq` (got 1, expected 0) from latency 1 |
+| cache never asks for a burst | icache unit test | `mem_seq` (got 0, expected 1) at latency 0 |
 
 ## 3. Cycle accounting and workloads
 
@@ -377,7 +389,47 @@ The straight-line programs equal their no-cache numbers exactly, and the loop ke
 zero-latency times.
 
 - This policy gives up spatial locality, and with a memory where every word costs the same there was none to gain. A
-  burst-capable memory is the next step.
+  burst-capable memory is the subject of 4.9.
+
+### 4.9 Burst-mode memory and the line fill
+Instruction latency 3, burst latency 0 (`IMEM_BURST=0`), so a line fill of N words costs 3 + 1 + (N - 1) = N + 3 cycles. All
+programs, 1 KiB cache with 4-word lines (`make icache-report`), total cycles:
+
+| Program | latency 0 | no cache | line fill, no burst | word fill | line fill, burst 0 |
+|---|---|---|---|---|---|
+| first_loop | 31 | 88 | 63 | 52 | 45 |
+| test_alu | 240 | 702 | 1,153 | 702 | 622 |
+| test_branch | 348 | 984 | 1,671 | 984 | 897 |
+| test_jump | 152 | 392 | 686 | 392 | 380 |
+| test_mem | 369 | 1,116 | 1,799 | 1,116 | 971 |
+| bench_sort | 31,408 | 108,500 | 31,662 | 31,587 | 31,518 |
+| bench_sieve | 16,378 | 59,492 | 16,584 | 16,527 | 16,467 |
+| bench_calls | 111,395 | 437,234 | 111,859 | 111,736 | 111,598 |
+| bench_collatz | 19,792 | 72,934 | 19,997 | 19,936 | 19,880 |
+| bench_ras_stress | 14,666 | 55,280 | 14,775 | 14,735 | 14,712 |
+| test_muldiv | 36,403 | 52,296 | 36,582 | 36,486 | 36,472 |
+| bench_mix_m | 126,391 | 237,452 | 126,902 | 126,770 | 126,614 |
+
+The burst line fill beats the word fill and no cache on every program (`test_alu` 11% faster than no cache, `test_mem` 13%,
+`test_branch` 9%, `test_jump` 3%). The sweep (`IMEM_BURST=0 python3 scripts/icache_sweep.py 3 bench_bigloop test_alu
+bench_mix_m`), cycles (fills per 100 fetches):
+
+| bench_bigloop (no cache 64,186) | 2-word lines | 4-word lines | 8-word lines |
+|---|---|---|---|
+| 512 B and 1 KiB | 56,173 (50.08) | 44,194 (25.13) | 38,255 (12.57) |
+| 2 KiB | 55,348 (49.06) | 43,669 (24.66) | 37,925 (12.38) |
+| 4 KiB and 8 KiB | 18,598 (3.23) | 17,839 (1.65) | 17,465 (0.79) |
+
+`test_alu`: 713 / 622 / 552 cycles at every size (no cache 702); `bench_mix_m`: 126,699 / 126,614 / 126,578 from 1 KiB up.
+
+- Cost model: cycles = (latency-0 cycles) + (words that miss) x fill / N, with fill = (L + 1) + (N - 1)(B + 1). Above the knee
+  (1,014 cold words) it predicts 18,604 / 17,844 / 17,463 against 18,598 / 17,839 / 17,465 measured (within 0.03%); below it
+  (16,032 words) 56,149 / 44,125 / 38,113 against 56,173 / 44,194 / 38,255 (0.04% to 0.37%, the error grows with the line size;
+  unexplained).
+- Break-even: a line fill beats fetching word by word (L cycles per word) on fully used lines only when (N - 1)(L - B - 1) >= 2.
+  For L = 3: all N >= 2 at B = 0, N >= 4 at B = 1 (N = 2 ties), never at B = 2. Derived from the model, measured only at B = 0.
+- Within 2 to 8 words, longer lines won everywhere at B = 0: a word that a taken branch skips costs one cycle. A line-size
+  optimum needs a larger burst latency and longer lines.
 
 ## 5. Mistakes and lessons
 - The `BYPASS` loop in the single-cycle core was found while designing it, not by a test.
@@ -418,9 +470,16 @@ zero-latency times.
 - The miss counter of the word fill counts word requests, including wrong-path ones that a redirect abandons, so it
   reached 127% of the accepted fetches on `test_alu`.
 
+- I expected the line-size sweep to show an optimum; up to 8 words it does not: with a burst latency of 0 a wasted word costs
+  one cycle, so longer lines always won.
+- I predicted that a forgotten burst latency would pass the directed part of the first configuration; the directed pause
+  test caught it there.
+- My rough prediction for `test_alu` with 2-word lines (830 cycles) was 14% too high (713): I had assumed the fill cost
+  ratio of the earlier study.
+
 ## 6. Open items
-- Instruction cache: a memory with a burst mode so that the line fill and line size can pay off, associativity, a larger
-  workload (CoreMark). Then the data cache (write policy first).
+- Instruction cache: a sweep of line size up to 32 words and of the burst latency (is there an optimum?), associativity, a
+  larger workload (CoreMark). Then the data cache (write policy first).
 - riscv-tests and CoreMark/Dhrystone; a larger workload for predictor and cache capacity questions.
 - CSRs and real exceptions (misaligned accesses and ecall/ebreak currently stop the core); fence is a no-op.
 - Unconfirmed explanations above (gshare vs model, return-stack depth, the 109 unattributed redirects, the gshare

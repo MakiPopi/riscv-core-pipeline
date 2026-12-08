@@ -27,6 +27,7 @@ static const uint32_t MEMW = 1u << 14;                // words of backing memory
 static Vicache* dut;
 static int errors = 0, checks = 0;
 static int L = 0;                                     // memory latency under test (extra cycles per word)
+static int B = 0;                                     // latency of a word that continues a burst
 static uint32_t backing[MEMW];
 
 static uint32_t mem_read(uint32_t a) { uint32_t off = a - BASE; return off < MEMW ? backing[off] : 0; }
@@ -40,7 +41,7 @@ static void expect(const char* what, uint32_t got, uint32_t want) {
 }
 
 // ---- The memory behind the cache: sticky instruction port, like rtl/mem.sv ----
-struct MemPort { bool valid; uint32_t last; int cnt; };
+struct MemPort { bool valid; uint32_t last; int cnt; int lat; bool rdy; };
 static MemPort mp;
 
 // ---- Models of the cache ----
@@ -65,7 +66,7 @@ static void reset() {
   for (auto& v : Mwv) v = 0;
   Mfilling = false;
   Mwait = false;
-  mp.valid = false; mp.cnt = 0; mp.last = 0;          // the real memory is reset by the same signal
+  mp.valid = false; mp.cnt = 0; mp.last = 0; mp.lat = 0; mp.rdy = false;   // the real memory is reset by the same signal
 }
 
 // One clock cycle with the core asking for address a: check every output, then clock, then update the model
@@ -76,8 +77,12 @@ static Out step(uint32_t a) {
   dut->mem_ready = 0; dut->mem_rdata = 0;
   dut->eval();                                        // mem_addr does not depend on the memory's answer
   const uint32_t ma   = dut->mem_addr;
-  const int      eff  = (mp.valid && ma == mp.last) ? mp.cnt : 0;
-  const bool     mrdy = (eff == L);
+  const bool     mseq = dut->mem_seq;
+  const bool     same = mp.valid && ma == mp.last;
+  const bool     burst = mseq && mp.rdy && ma == mp.last + 1;   // the memory continues a burst
+  const int      lat  = same ? mp.lat : (burst ? B : L);
+  const int      eff  = same ? mp.cnt : 0;
+  const bool     mrdy = (eff == lat);
   const uint32_t mrd  = mem_read(ma);
   dut->mem_ready = mrdy; dut->mem_rdata = mrd;
   dut->eval();
@@ -103,6 +108,7 @@ static Out step(uint32_t a) {
   }
   expect("ready", o.ready, exp_ready);
   expect("mem_addr", ma, exp_ma);
+  expect("mem_seq", mseq, !WF && cont && idx != 0);
   expect("miss_start", o.miss, exp_miss);
   if (o.ready) {
     expect("rdata matches the model", o.rdata, exp_data);
@@ -110,7 +116,7 @@ static Out step(uint32_t a) {
   }
 
   dut->clk = 1; dut->eval(); dut->clk = 0; dut->eval();
-  mp.valid = true; mp.last = ma; mp.cnt = mrdy ? eff : eff + 1;
+  mp.valid = true; mp.last = ma; mp.lat = lat; mp.rdy = mrdy; mp.cnt = mrdy ? eff : eff + 1;
 
   if (!WF) {
     if (hit) {
@@ -163,7 +169,7 @@ static int hold(uint32_t a, int* miss_pulses = nullptr) {
 
 // ---- Directed tests, whole-line policy: the timing is worked out by hand ----
 static void directed() {
-  const int fill = (int)NW * (L + 1);                 // a line fill: one word every L+1 cycles
+  const int fill = (L + 1) + ((int)NW - 1) * (B + 1); // the first word costs L+1 cycles, each later word of the burst B+1
   const uint32_t P = BASE;                            // line 0, set 0
   const uint32_t R = BASE + NW;                       // line 1, set 1
   const uint32_t Q = BASE + NW * SETS;                // same set as P, next tag
@@ -278,9 +284,15 @@ int main(int argc, char** argv) {
 
   static const int latencies[] = {0, 1, 3, 4};
   for (int lat : latencies) {
-    L = lat;
-    if (WF) directed_word(); else directed();
-    test_random(rng);
+    // burst latencies tried for a line fill: none (the same as L), 0 and 1; the word fill never asks for a burst
+    const int bursts[3] = {lat, 0, 1};
+    for (int k = 0; k < 3; k++) {
+      const int b = bursts[k];
+      if (b > lat || (k > 0 && b == lat) || (k == 2 && b == 0) || (WF && b != lat)) continue;
+      L = lat; B = b;
+      if (WF) directed_word(); else directed();
+      test_random(rng);
+    }
   }
 
   // The random test must have exercised the interesting cases, or it proves little

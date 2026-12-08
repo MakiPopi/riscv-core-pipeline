@@ -3,7 +3,8 @@ module mem #(
   parameter logic [31:0] BASE     = 32'h8000_0000, // byte address of the first word
   parameter int          LATENCY  = 0,             // extra cycles per access, for both ports unless set below
   parameter int          ILATENCY = LATENCY,       // extra cycles per instruction fetch (0: ready in the same cycle)
-  parameter int          DLATENCY = LATENCY        // extra cycles per data access (0: ready in the same cycle)
+  parameter int          DLATENCY = LATENCY,       // extra cycles per data access (0: ready in the same cycle)
+  parameter int          IBURST   = ILATENCY       // extra cycles of a fetch that continues a burst (at most ILATENCY)
 ) (
   input  logic        clk,
   /* verilator lint_off UNUSEDSIGNAL */
@@ -13,7 +14,13 @@ module mem #(
   // Instruction port: read only. Word address (byte address >> 2), presented every cycle.
   // iready: irdata is valid. With ILATENCY > 0 it goes high once the same address has been presented for ILATENCY
   // cycles, and stays high while the address stays the same.
+  // iseq: this word continues the burst of the previous word. If the previous cycle delivered a word (iready) and the
+  // address is the next one, the word costs IBURST extra cycles instead of ILATENCY. The latency of a word is fixed when
+  // it starts.
   input  logic [31:2] iaddr,
+  /* verilator lint_off UNUSEDSIGNAL */
+  input  logic        iseq,        // only used when ILATENCY > 0
+  /* verilator lint_on UNUSEDSIGNAL */
   output logic [31:0] irdata,
   output logic        iready,
 
@@ -51,22 +58,30 @@ module mem #(
   if (ILATENCY == 0) begin : g_inowait
     assign iready = 1'b1;
   end else begin : g_iwait
-    localparam int CW = $clog2(ILATENCY + 1);
+    localparam int MAXL = (IBURST > ILATENCY) ? IBURST : ILATENCY;
+    localparam int CW   = $clog2(MAXL + 1);
 
-    // How many cycles the current address has been presented (saturating at ILATENCY)
-    logic [31:2]   ilast;
-    logic          ivalid_q;
-    logic [CW-1:0] icnt, i_eff;
+    logic [31:2]   ilast;                 // the address presented in the previous cycle
+    logic          ivalid_q, iready_q;    // a previous cycle exists, and it delivered a word
+    logic [CW-1:0] icnt, ilat_q, i_eff, i_lat;
+    logic          i_same, i_seq;
 
-    assign i_eff  = (ivalid_q && iaddr == ilast) ? icnt : '0;
-    assign iready = (i_eff == CW'(ILATENCY));
+    assign i_same = ivalid_q && (iaddr == ilast);
+    // A new address continues the burst if the requester asks for it, the previous word was delivered, and it is the next word
+    assign i_seq  = iseq && iready_q && (iaddr == ilast + 30'd1);
+    assign i_lat  = i_same ? ilat_q : (i_seq ? CW'(IBURST) : CW'(ILATENCY));
+    assign i_eff  = i_same ? icnt : '0;   // cycles this address has been presented (saturating at its latency)
+    assign iready = (i_eff == i_lat);
 
     always_ff @(posedge clk) begin
       if (rst) begin
         ivalid_q <= 1'b0;
+        iready_q <= 1'b0;
       end else begin
         ivalid_q <= 1'b1;
+        iready_q <= iready;
         ilast    <= iaddr;
+        ilat_q   <= i_lat;
         icnt     <= iready ? i_eff : i_eff + CW'(1);
       end
     end
