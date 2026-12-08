@@ -18,7 +18,8 @@ measured with cycle accounting that attributes every lost cycle to a cause.
 - [x] Memory latency model (instruction and data separately); the pipeline waits for memory
 - [x] Instruction cache: direct-mapped, configurable size and line, miss counters
 - [x] Word-granular fill policy (never slower than no cache); cache size and line size sweeps
-- [ ] Burst-mode memory, data cache, associativity, a workload with larger code (next)
+- [x] Burst-mode memory: the whole-line fill with bursts beats both no cache and the word fill
+- [ ] Line-size optimum (longer lines, larger burst latency), associativity, data cache, a workload with larger code (next)
 - [ ] riscv-tests, CoreMark/Dhrystone
 - [ ] CSRs and exceptions
 - [ ] Stretch: superscalar / out-of-order, FPGA synthesis
@@ -64,7 +65,9 @@ Memory latency (extra cycles per access, instruction and data), pipeline IPC:
   filled before its first word is used. A 4 KB loop in a 1 KiB cache is 25% slower than no cache (80,356 against 64,186
   cycles) and 3.2x faster once the cache holds it (20,116); line size does not help with this memory, because every word
   costs the same to fetch. The word-granular fill (`ICACHE_FILL=1`) removes the penalty: the loop costs 64,186 cycles in a
-  small cache (the same as no cache) and 19,096 in a big one, and the straight-line `test_alu` 702 (the same as no cache).
+  small cache (the same as no cache) and 19,096 in a big one, and the straight-line `test_alu` 702 (the same as no cache). With a burst-mode memory (latency 3, burst latency 0) the
+  whole-line fill wins everywhere: the loop costs 38,255 cycles in a small cache with 8-word lines (40% fewer than no
+  cache) and 17,465 in a big one, and `test_alu` 552 (21% fewer).
 - An offline model fed with the programs' branch traces predicted the hardware's redirect counts (the trace-derived
   count equals the hardware's exactly; for bimodal the model's mispredictions plus calls and returns, to within 1 or 2).
   It also predicted that bimodal is slower than no prediction on recursive code (0.796 vs 0.802) while gshare is 5%
@@ -75,13 +78,13 @@ Memory latency (extra cycles per access, instruction and data), pipeline IPC:
 Details, caveats and the guesses that turned out wrong: `docs/design-notes.md`.
 
 ## Verification
-- **Unit testbenches** for every module (about 47 million checks): hand-derived directed cases plus random cases
+- **Unit testbenches** for every module (about 69 million checks): hand-derived directed cases plus random cases
   against an independent C++ model (`make test`).
 - **Spike co-simulation:** every retired instruction (PC, word, register and memory effects) of the 12 programs,
   230,706 instructions, is identical to Spike (`make cosim`).
 - **Fuzzing:** seeded random programs compared with Spike, with and without M instructions; 411,006 and 411,536
   instructions identical in the 500-program runs (`make fuzz`, `make fuzz FUZZ_M=m`).
-- **Mutation checks:** 29 faults planted in the RTL, among them a wrong shift, a signed/unsigned compare, a hazard check
+- **Mutation checks:** 34 faults planted in the RTL, among them a wrong shift, a signed/unsigned compare, a hazard check
   missing a source register, an unrestored predictor history, a BTB hit that ignores its tag, a broken return-stack
   repair and a multiplier held wrongly, were each caught by the intended test (table in the design notes).
 
@@ -111,7 +114,7 @@ Verilator 5.x, a C++ compiler, Python 3, the RISC-V binutils and gcc (on Ubuntu:
     make bp              # offline branch predictor study on the benchmark kernels
     make waitcheck       # programs at several memory latencies, wait accounting checked exactly
     make additive        # with instruction fetch at 0, data latency adds exactly L cycles per access
-    make cachecheck      # programs, Spike and fuzzers with the instruction cache in seven configurations
+    make cachecheck      # programs, Spike and fuzzers with the instruction cache in ten configurations
     make icache-report   # what the cache saves, against its miss counts
     python3 scripts/icache_sweep.py 3 bench_bigloop test_alu   # cache size x line size sweep (slow)
     make help            # targets and variables
@@ -121,5 +124,6 @@ Verilator 5.x, a C++ compiler, Python 3, the RISC-V binutils and gcc (on Ubuntu:
 Variables, usable with any of the above: `CORE=single|pipe`, `PRED=gshare|bimodal|none`, `RAS=0|1`,
 `RAS_DEPTH=<log2 entries>`, `BTB_BITS=<log2 entries>`, `MUL_BITS=<n> DIV_BITS=<n>` (result bits per cycle),
 `MEM_LATENCY=<n>` (or `IMEM_LATENCY` and `DMEM_LATENCY` separately), `ICACHE=1` with `ICACHE_SETS` and `ICACHE_LINE`
-(log2 of the sets and of the words per line), `ICACHE_FILL=1` for the word-granular fill.
+(log2 of the sets and of the words per line), `ICACHE_FILL=1` for the word-granular fill, `IMEM_BURST=<n>` for the
+burst latency of the memory's instruction port.
 A program ends by storing its exit code to 0x20000000 (Spike has a built-in device at 0x10000000); 0 means pass.
