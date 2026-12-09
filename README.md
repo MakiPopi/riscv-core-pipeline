@@ -19,7 +19,8 @@ measured with cycle accounting that attributes every lost cycle to a cause.
 - [x] Instruction cache: direct-mapped, configurable size and line, miss counters
 - [x] Word-granular fill policy (never slower than no cache); cache size and line size sweeps
 - [x] Burst-mode memory: the whole-line fill with bursts beats both no cache and the word fill
-- [ ] Line-size optimum (longer lines, larger burst latency), associativity, data cache, a workload with larger code (next)
+- [x] Line-size optimum: it shrinks as the burst latency approaches the access latency
+- [ ] Data cache (write policy first), associativity, a workload with larger code (next)
 - [ ] riscv-tests, CoreMark/Dhrystone
 - [ ] CSRs and exceptions
 - [ ] Stretch: superscalar / out-of-order, FPGA synthesis
@@ -67,7 +68,9 @@ Memory latency (extra cycles per access, instruction and data), pipeline IPC:
   costs the same to fetch. The word-granular fill (`ICACHE_FILL=1`) removes the penalty: the loop costs 64,186 cycles in a
   small cache (the same as no cache) and 19,096 in a big one, and the straight-line `test_alu` 702 (the same as no cache). With a burst-mode memory (latency 3, burst latency 0) the
   whole-line fill wins everywhere: the loop costs 38,255 cycles in a small cache with 8-word lines (40% fewer than no
-  cache) and 17,465 in a big one, and `test_alu` 552 (21% fewer).
+  cache) and 17,465 in a big one, and `test_alu` 552 (21% fewer). The best line size depends on the burst latency B: for
+  `test_alu` it is 32 words at B = 0, 16 at B = 1 and 2 at B = 2, and from B = 1 on, run-once branchy code is slower with
+  a line fill than without a cache.
 - An offline model fed with the programs' branch traces predicted the hardware's redirect counts (the trace-derived
   count equals the hardware's exactly; for bimodal the model's mispredictions plus calls and returns, to within 1 or 2).
   It also predicted that bimodal is slower than no prediction on recursive code (0.796 vs 0.802) while gshare is 5%
@@ -117,6 +120,7 @@ Verilator 5.x, a C++ compiler, Python 3, the RISC-V binutils and gcc (on Ubuntu:
     make cachecheck      # programs, Spike and fuzzers with the instruction cache in ten configurations
     make icache-report   # what the cache saves, against its miss counts
     python3 scripts/icache_sweep.py 3 bench_bigloop test_alu   # cache size x line size sweep (slow)
+    # SWEEP_SIZES, SWEEP_LINES, IMEM_BURST and ICACHE_FILL select what is swept
     make help            # targets and variables
     make run PROG=test_alu                     # one program with a full trace
     make run PROG=first_loop ARGS=+expect=15   # check an exit code

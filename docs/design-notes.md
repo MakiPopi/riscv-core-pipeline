@@ -4,7 +4,7 @@ State of the project: an RV32IM core in two versions (a single-cycle baseline, a
 prediction, a return-address stack and an iterative multiply/divide unit), checked against Spike with directed programs
 and a fuzzer, with cycle accounting and measurements on five benchmark kernels. Memory latency is configurable (instruction and data separately), with a direct-mapped instruction cache; the data cache
 is next. Tags: v0.1 single-cycle, v0.2 pipeline, v0.3 predictor, v0.4 return stack, v0.5 M extension, v0.6 memory
-latency, v0.7 instruction cache, v0.8 word-granular fill, v0.9 burst-mode memory.
+latency, v0.7 instruction cache, v0.8 word-granular fill, v0.9 burst-mode memory, v0.10 line-size sweep.
 
 ## 1. Architecture
 
@@ -427,9 +427,52 @@ bench_mix_m`), cycles (fills per 100 fetches):
   (16,032 words) 56,149 / 44,125 / 38,113 against 56,173 / 44,194 / 38,255 (0.04% to 0.37%, the error grows with the line size;
   unexplained).
 - Break-even: a line fill beats fetching word by word (L cycles per word) on fully used lines only when (N - 1)(L - B - 1) >= 2.
-  For L = 3: all N >= 2 at B = 0, N >= 4 at B = 1 (N = 2 ties), never at B = 2. Derived from the model, measured only at B = 0.
+  For L = 3: all N >= 2 at B = 0, N >= 4 at B = 1 (N = 2 ties), never at B = 2. Derived from the model; confirmed at B = 0, 1 and 2 in 4.10.
 - Within 2 to 8 words, longer lines won everywhere at B = 0: a word that a taken branch skips costs one cycle. A line-size
   optimum needs a larger burst latency and longer lines.
+
+### 4.10 Line size and burst latency
+`SWEEP_SIZES="1024 4096" SWEEP_LINES="1 2 3 4 5" IMEM_BURST=<b> python3 scripts/icache_sweep.py 3 bench_bigloop test_alu
+test_branch`: instruction latency 3, data latency 0, lines of 2, 4, 8, 16 and 32 words, B = burst latency. No cache:
+`bench_bigloop` 64,186, `test_alu` 702, `test_branch` 984; word fill: `bench_bigloop` 64,186 (1 KiB) and 19,096 (4 KiB). Cycles:
+
+| bench_bigloop, 1 KiB (below the knee) | 2 | 4 | 8 | 16 | 32 |
+|---|---|---|---|---|---|
+| B = 0 | 56,173 | 44,194 | 38,255 | 35,239 | 33,989 |
+| B = 1 | 64,194 | 56,248 | 52,374 | 50,374 | 49,861 |
+| B = 2 | 72,215 | 68,302 | 66,493 | 65,509 | 65,733 |
+
+| bench_bigloop, 4 KiB (holds the loop) | 2 | 4 | 8 | 16 | 32 |
+|---|---|---|---|---|---|
+| B = 0 | 18,598 | 17,839 | 17,465 | 17,284 | 17,189 |
+| B = 1 | 19,104 | 18,598 | 18,354 | 18,244 | 18,181 |
+| B = 2 | 19,610 | 19,357 | 19,243 | 19,204 | 19,173 |
+
+| test_alu (any cache size; no cache 702) | 2 | 4 | 8 | 16 | 32 |
+|---|---|---|---|---|---|
+| B = 0 | 713 | 622 | 552 | 519 | 516 |
+| B = 1 | 812 | 799 | 762 | 744 | 764 |
+| B = 2 | 911 | 976 | 972 | 969 | 1,012 |
+
+| test_branch (any cache size; no cache 984) | 2 | 4 | 8 | 16 | 32 |
+|---|---|---|---|---|---|
+| B = 0 | 988 | 897 | 808 | 791 | 796 |
+| B = 1 | 1,121 | 1,155 | 1,116 | 1,151 | 1,199 |
+| B = 2 | 1,254 | 1,413 | 1,424 | 1,511 | 1,602 |
+
+- The fill-cost model (4.9) holds above the knee within -0.04% to +0.16% for every B. Below the knee its error grows with the
+  line size: +0.04% (2 words) to +1.15% (32 words) at B = 0, up to +1.65% at B = 2; unexplained.
+- Break-even regimes confirmed on fully used lines below the knee: B = 0 every line size wins (32 words: 47% fewer cycles
+  than no cache); B = 1 two-word lines tie (+8 cycles) and four words or more win by 12% to 22%; B = 2 every line size loses
+  (best 65,509, +2.1%). At B = 2 the 1 KiB loop turns up at 32 words (65,509 -> 65,733), which the model does not predict.
+- The line-size optimum shrinks as B approaches the access latency: `test_alu` 32 words (flat from 16), 16, 2; `test_branch`
+  16, 8, 2 for B = 0, 1, 2. `test_branch` zigzags at B = 1 (guess, unverified: where the branch targets land inside lines).
+- Run-once branchy code (where the word fill equals no cache): the line fill wins only at B = 0 (`test_alu` -26.5% at 32 words,
+  `test_branch` -19.6% at 16); at B = 1 the best is +6.0% and +13.4%, at B = 2 +29.8% and +27.4%. For code with reuse
+  (4 KiB loop against the word fill's 19,096): B = 0 wins by 2.6% to 10.0%, B = 1 wins from four words (2.6% to 4.8%, two
+  words tie), B = 2 loses (+0.4% to +2.7%).
+- Rule of thumb from L = 3 only: a line fill pays on code with reuse when B <= 1, on run-once branchy code only when B = 0, and
+  with B = 2 the word fill is the right policy. L was not varied.
 
 ## 5. Mistakes and lessons
 - The `BYPASS` loop in the single-cycle core was found while designing it, not by a test.
@@ -477,9 +520,13 @@ bench_mix_m`), cycles (fills per 100 fetches):
 - My rough prediction for `test_alu` with 2-word lines (830 cycles) was 14% too high (713): I had assumed the fill cost
   ratio of the earlier study.
 
+- I predicted that fully used lines would never show an optimum; at B = 2 the 1 KiB loop turns up at 32 words, because the
+  unexplained error term (+1.65%) outweighs the 500 cycles the model expects to be saved.
+- I expected a line-size optimum to need a burst latency of at least 1; `test_branch` already has one at B = 0 (16 words).
+
 ## 6. Open items
-- Instruction cache: a sweep of line size up to 32 words and of the burst latency (is there an optimum?), associativity, a
-  larger workload (CoreMark). Then the data cache (write policy first).
+- Instruction cache: associativity and replacement; the unexplained parts of 4.10 (the model error that grows with line size,
+  the `test_branch` zigzag at B = 1); a larger workload (CoreMark). Then the data cache (write policy first).
 - riscv-tests and CoreMark/Dhrystone; a larger workload for predictor and cache capacity questions.
 - CSRs and real exceptions (misaligned accesses and ecall/ebreak currently stop the core); fence is a no-op.
 - Unconfirmed explanations above (gshare vs model, return-stack depth, the 109 unattributed redirects, the gshare

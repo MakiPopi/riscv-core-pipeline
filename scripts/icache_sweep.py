@@ -12,8 +12,8 @@ import re
 import subprocess
 import sys
 
-SIZES = [512, 1024, 2048, 4096, 8192]     # bytes
-LINES = [1, 2, 3]                         # log2 of the words per line: 2, 4 and 8 words
+SIZES = [int(x) for x in os.environ.get("SWEEP_SIZES", "512 1024 2048 4096 8192").split()]     # bytes
+LINES = [int(x) for x in os.environ.get("SWEEP_LINES", "1 2 3").split()]      # log2 of the words per line
 PERF = re.compile(r"PERF: cycles=(\d+) instructions=(\d+) .*icache: fetches=(\d+) misses=(\d+)")
 
 
