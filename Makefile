@@ -35,6 +35,10 @@ ICACHE_SETS ?= 6
 ICACHE_LINE ?= 2
 # fill policy: 0 = a miss fills the whole line, 1 = a miss fetches only the word that was asked for
 ICACHE_FILL ?= 0
+# data cache (pipeline only, direct-mapped, write-through, no write-allocate): 1 = on, log2 of the sets, log2 of the words per line
+DCACHE      ?= 0
+DCACHE_SETS ?= 6
+DCACHE_LINE ?= 2
 
 PIPELINED := $(if $(filter pipe,$(CORE)),1,0)
 BP_ENABLE := $(if $(filter none,$(PRED)),0,1)
@@ -46,7 +50,8 @@ SOC_PARAMS := -GPIPELINED=$(PIPELINED) -GBP_ENABLE=$(BP_ENABLE) -GBP_INDEX_BITS=
               -GRAS_DEPTH_LOG2=$(RAS_DEPTH) -GMUL_BITS=$(MUL_BITS) -GDIV_BITS=$(DIV_BITS) \
               -GIMEM_LATENCY=$(IMEM_LATENCY) -GDMEM_LATENCY=$(DMEM_LATENCY) \
               -GICACHE_ENABLE=$(ICACHE) -GICACHE_SETS_LOG2=$(ICACHE_SETS) -GICACHE_LINE_LOG2=$(ICACHE_LINE) -GICACHE_WORD_FILL=$(ICACHE_FILL) \
-              -GIMEM_BURST=$(IMEM_BURST)
+              -GIMEM_BURST=$(IMEM_BURST) \
+              -GDCACHE_ENABLE=$(DCACHE) -GDCACHE_SETS_LOG2=$(DCACHE_SETS) -GDCACHE_LINE_LOG2=$(DCACHE_LINE)
 
 # ------------------------------------------------------------------ RTL file lists (packages first)
 PKGS     := rtl/alu_pkg.sv rtl/decode_pkg.sv rtl/pipe_pkg.sv
@@ -54,7 +59,7 @@ DATAPATH := rtl/alu.sv rtl/decoder.sv rtl/regfile.sv rtl/branch_cmp.sv rtl/lsu.s
 PREDICT  := rtl/bpred.sv rtl/btb.sv rtl/ras.sv
 CORE_RTL := rtl/alu_pkg.sv rtl/decode_pkg.sv $(DATAPATH) rtl/core.sv
 PIPE_RTL := $(PKGS) $(DATAPATH) $(PREDICT) rtl/muldiv.sv rtl/core_pipe.sv
-SOC_RTL  := $(PKGS) $(DATAPATH) $(PREDICT) rtl/muldiv.sv rtl/core.sv rtl/core_pipe.sv rtl/icache.sv rtl/mem.sv rtl/soc_top.sv
+SOC_RTL  := $(PKGS) $(DATAPATH) $(PREDICT) rtl/muldiv.sv rtl/core.sv rtl/core_pipe.sv rtl/icache.sv rtl/dcache.sv rtl/mem.sv rtl/soc_top.sv
 
 # ------------------------------------------------------------------ unit tests (scripts/unit.sh)
 UNIT_TESTS := alu regfile decoder branch_cmp lsu mem bpred btb ras muldiv memlat icache membrst dcache
@@ -196,7 +201,7 @@ waitcheck:
 > @for c in "1 1" "3 3" "5 5" "0 3" "3 0" "2 5"; do set -- $$c; \
 >   echo "== IMEM_LATENCY=$$1 DMEM_LATENCY=$$2 =="; \
 >   $(MAKE) -s programs IMEM_LATENCY=$$1 DMEM_LATENCY=$$2 > /dev/null 2>&1 || { echo "programs failed"; exit 1; }; \
->   python3 scripts/check_wait.py $$2 $(PROGRAMS) || exit 1; done
+>   python3 scripts/check_wait.py $$2 $(if $(filter 1,$(DCACHE)),--dcache) $(PROGRAMS) || exit 1; done
 
 # with instruction fetch at 0, data latency L adds exactly L cycles per memory access (slow)
 additive:
@@ -210,7 +215,7 @@ help:
 > @echo "targets: test lint lint-pipe programs cosim fuzz perf perf-table bp waitcheck additive cachecheck icache-report clean"
 > @echo "         run PROG=<name>, and the unit tests: $(UNIT_TESTS)"
 > @echo "variables (see the top of the Makefile): CORE PRED RAS RAS_DEPTH BTB_BITS MUL_BITS DIV_BITS"
-> @echo "         MEM_LATENCY IMEM_LATENCY DMEM_LATENCY ICACHE ICACHE_SETS ICACHE_LINE ICACHE_FILL FUZZ_FIRST FUZZ_COUNT FUZZ_ITEMS FUZZ_M"
+> @echo "         MEM_LATENCY IMEM_LATENCY DMEM_LATENCY ICACHE ICACHE_SETS ICACHE_LINE ICACHE_FILL DCACHE DCACHE_SETS DCACHE_LINE FUZZ_FIRST FUZZ_COUNT FUZZ_ITEMS FUZZ_M"
 
 .PHONY: test $(UNIT_TESTS) lint lint-pipe soc run programs cosim fuzz perf perf-table bp waitcheck additive cachecheck icache-report clean help
 
@@ -237,3 +242,8 @@ membrst:
 dcache:
 > @for c in "SETS_LOG2=1 LINE_LOG2=1" "SETS_LOG2=2 LINE_LOG2=2" "SETS_LOG2=4 LINE_LOG2=2" "SETS_LOG2=3 LINE_LOG2=3"; do \
 >   $(UNIT) dcache dcache tb/dcache_tb.cpp rtl/dcache.sv $$c || exit 1; done
+
+# the data cache changes timing, never results: programs, Spike, fuzzers and the wait identity in several configurations
+.PHONY: dcachecheck
+dcachecheck:
+> scripts/dcachecheck.sh
