@@ -69,6 +69,7 @@ struct Out { bool ready; uint32_t rdata; bool miss; };
 static Out step(bool req, uint32_t a, uint32_t be, uint32_t wd) {
   const uint32_t off = a & (NW - 1), set = (a >> W) & (SETS - 1), tag = a >> (S + W);
   const bool store = req && be != 0, load = req && be == 0;
+  const bool cacheable = (a - BASE) < MEMW;           // only addresses inside the memory are cached
 
   dut->req = req; dut->addr = a; dut->be = be; dut->wdata = wd;
   dut->mem_ready = 0; dut->mem_rdata = 0;
@@ -82,7 +83,7 @@ static Out step(bool req, uint32_t a, uint32_t be, uint32_t wd) {
   dut->mem_ready = mrdy; dut->mem_rdata = mrd;
   dut->eval();
 
-  const bool hit = ((Mwv[set] >> off) & 1) && Mt[set] == tag;
+  const bool hit = cacheable && ((Mwv[set] >> off) & 1) && Mt[set] == tag;
   expect("mem_req", mreq, store || (load && !hit));
   expect("mem_addr", ma, a);
   expect("mem_be", mbe, be);
@@ -112,7 +113,7 @@ static Out step(bool req, uint32_t a, uint32_t be, uint32_t wd) {
         if ((be >> i) & 1) { uint32_t m = 0xFFu << (8 * i); w = (w & ~m) | (wd & m); }
       store_hits++;
     }
-  } else if (load && !hit && mrdy) {
+  } else if (load && !hit && mrdy && cacheable) {
     load_misses++;
     Md[(set << W) | off] = mrd;
     if (Mt[set] == tag) {
@@ -191,6 +192,16 @@ static void directed() {
   expect("the resident line still hits", load(P, &rd), 0);
   expect("with its own data", rd, mem_read(P));
   expect("the stored word reached the memory", mem_read(Q), 0x77);
+
+  // addresses outside the memory are never cached: the memory ignores stores there and reads zero
+  const uint32_t Y = BASE + MEMW + 3;
+  reset();
+  expect("a load from outside memory waits L cycles", load(Y, &rd), L);
+  expect("and reads zero", rd, 0);
+  expect("it is not cached: the next load waits again", load(Y), L);
+  expect("a store there waits L cycles", store(Y, 0xF, 0x1234), L);
+  expect("a load after it still waits", load(Y, &rd), L);
+  expect("and still reads zero", rd, 0);
 
   // reset invalidates everything
   reset();

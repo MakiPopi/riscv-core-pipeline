@@ -9,7 +9,9 @@
 // and data) until ready.
 module dcache #(
   parameter int SETS_LOG2 = 6,     // log2 of the number of sets (at least 1)
-  parameter int LINE_LOG2 = 2      // log2 of the words per line (at least 1)
+  parameter int LINE_LOG2 = 2,     // log2 of the words per line (at least 1)
+  parameter logic [31:0] BASE  = 32'h8000_0000,   // the memory's first byte address
+  parameter int          WORDS = 16384            // the memory's size in words: only addresses inside it are cached
 ) (
   input  logic        clk,
   input  logic        rst,
@@ -52,7 +54,15 @@ module dcache #(
   logic is_store, is_load, hit;
   assign is_store = req && (be != 4'b0000);
   assign is_load  = req && (be == 4'b0000);
-  assign hit      = wvalid_q[set][off] && (tag_q[set] == tag);
+  // Only addresses inside the memory are cached. The memory ignores stores outside it and reads zero there, so a cached
+  // copy updated by such a store would disagree with the memory (the way an uncacheable region works in a real system).
+  localparam int AW = $clog2(WORDS);
+  logic [31:2] moff;
+  logic        in_range;
+  assign moff     = addr - BASE[31:2];
+  assign in_range = (moff[31:AW+2] == '0);
+
+  assign hit      = in_range && wvalid_q[set][off] && (tag_q[set] == tag);
 
   // A store always goes to memory; a load only when it misses
   assign mem_req   = is_store || (is_load && !hit);
@@ -84,7 +94,7 @@ module dcache #(
       waddr_q   <= addr;
       if (is_store) begin
         if (hit && mem_ready) data[{set, off}] <= merged;     // write-through: keep a present word current
-      end else if (is_load && !hit && mem_ready) begin
+      end else if (is_load && !hit && mem_ready && in_range) begin
         data[{set, off}] <= mem_rdata;                        // a load miss allocates (a store never does)
         tag_q[set]       <= tag;
         if (tag_q[set] == tag) wvalid_q[set][off] <= 1'b1;                   // the same line: one more word

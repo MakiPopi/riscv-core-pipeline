@@ -48,6 +48,7 @@ module soc_top #(
 
   // Memory starts here, and so does the PC after reset (Spike's default layout)
   localparam logic [31:0] BASE = 32'h8000_0000;
+  localparam int MEM_WORDS = 16384;        // 64 KiB: the memory's size, also the data cache's cacheable range
   // The single-cycle core cannot wait for memory, so it always runs with latency 0 and without caches
   localparam int ILAT = (PIPELINED != 0) ? IMEM_LATENCY : 0;
   localparam int DLAT = (PIPELINED != 0) ? DMEM_LATENCY : 0;
@@ -128,7 +129,7 @@ module soc_top #(
 
   // The data side: straight to the memory, or through the cache
   if (DCACHED) begin : g_dcache
-    dcache #(.SETS_LOG2(DCACHE_SETS_LOG2), .LINE_LOG2(DCACHE_LINE_LOG2)) u_dcache (
+    dcache #(.SETS_LOG2(DCACHE_SETS_LOG2), .LINE_LOG2(DCACHE_LINE_LOG2), .BASE(BASE), .WORDS(MEM_WORDS)) u_dcache (
       .clk(clk), .rst(rst),
       .req(dmem_req), .addr(dmem_addr), .be(dmem_be), .wdata(dmem_wdata), .rdata(dmem_rdata), .ready(dmem_ready),
       .mem_req(mem_dreq), .mem_addr(mem_daddr), .mem_be(mem_dbe), .mem_wdata(mem_dwdata),
@@ -145,7 +146,7 @@ module soc_top #(
     assign perf_dmiss = 1'b0;
   end
 
-  mem #(.BASE(BASE), .ILATENCY(ILAT), .DLATENCY(DLAT), .IBURST(IBU)) u_mem (
+  mem #(.BASE(BASE), .WORDS(MEM_WORDS), .ILATENCY(ILAT), .DLATENCY(DLAT), .IBURST(IBU)) u_mem (
     .clk(clk), .rst(rst),
     .iaddr(mem_iaddr), .iseq(mem_iseq), .irdata(mem_irdata), .iready(mem_iready),
     .dreq(mem_dreq), .daddr(mem_daddr), .dbe(mem_dbe), .dwdata(mem_dwdata), .drdata(mem_drdata),
