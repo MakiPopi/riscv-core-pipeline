@@ -4,7 +4,7 @@ State of the project: an RV32IM core in two versions (a single-cycle baseline, a
 prediction, a return-address stack and an iterative multiply/divide unit), checked against Spike with directed programs
 and a fuzzer, with cycle accounting and measurements on five benchmark kernels. Memory latency is configurable (instruction and data separately), with a direct-mapped instruction cache; the data cache
 is next. Tags: v0.1 single-cycle, v0.2 pipeline, v0.3 predictor, v0.4 return stack, v0.5 M extension, v0.6 memory
-latency, v0.7 instruction cache, v0.8 word-granular fill, v0.9 burst-mode memory, v0.10 line-size sweep.
+latency, v0.7 instruction cache, v0.8 word-granular fill, v0.9 burst-mode memory, v0.10 line-size sweep, v0.11 data cache.
 
 ## 1. Architecture
 
@@ -78,6 +78,15 @@ the all-zeros value. Traps travel with the instruction and are reported in WB.
   Only the whole-line cache asks for bursts (words 1 to N-1 of a fill, `mem_seq`), so a fill costs (L + 1) + (N - 1)(B + 1)
   not-ready cycles, and the core's direct fetch and the word-fill cache are unchanged. This models a memory with a burst
   interface for cache fills, not one that makes all sequential fetches cheap.
+- Data cache (`dcache.sv`, `DCACHE=1`, off by default): between the core's data port and the memory's data port;
+  direct-mapped, write-through, no write-allocate, one valid bit per word, `DCACHE_SETS` sets of `2^DCACHE_LINE` words (the
+  line size only decides which words share a tag, since a miss fetches only its word). A store (nonzero byte enable) always
+  goes to memory and completes with it; if the word is cached, its copy is updated at the same edge (byte lanes merged). A
+  load hit is ready at once and does not touch the memory; a load miss fetches its word and passes it on in the cycle it
+  arrives. Memory is always current, so the cache never holds dirty data, and Spike, the trace and the exit store need
+  nothing special. Only addresses inside the memory are cached: the memory ignores stores outside it, so a cached copy
+  updated by such a store would disagree with it. `perf_dmiss` counts load misses (`dcache: misses=N` in the PERF line).
+  The single-cycle core never uses the cache.
 
 **Configuration (Makefile variables)**
 
@@ -91,11 +100,12 @@ the all-zeros value. Traps travel with the instruction and are reported in WB.
 | `ICACHE`, `ICACHE_SETS`, `ICACHE_LINE` | `0`, `6`, `2` | instruction cache on/off, log2 of the sets, log2 of the words per line |
 | `ICACHE_FILL` | `0` | cache fill policy: 0 = a miss fills the whole line, 1 = a miss fetches only the word asked for |
 | `IMEM_BURST` | `IMEM_LATENCY` | extra cycles of an instruction fetch that continues a burst (at most `IMEM_LATENCY`); only the whole-line cache asks for bursts |
+| `DCACHE`, `DCACHE_SETS`, `DCACHE_LINE` | `0`, `6`, `2` | data cache on/off (write-through, no write-allocate), log2 of the sets, log2 of the words per line |
 | `MUL_BITS`, `DIV_BITS` | `4`, `2` | result bits per cycle; must divide 32 |
 
 ## 2. Verification
 
-- **Unit testbenches** for every module (`make test`, about 69 million checks): hand-derived directed cases plus random
+- **Unit testbenches** for every module (`make test`, about 84 million checks): hand-derived directed cases plus random
   cases against an independent C++ model; the decoder is also swept over every opcode/funct3/funct7 combination.
 - **Programs** (`make programs`): 12 self-checking programs, whose exit code names the first failing check.
 - **Spike co-simulation** (`make cosim`): every retired instruction (PC, word, register and memory effects) of the 12
@@ -110,6 +120,10 @@ the all-zeros value. Traps travel with the instruction and are reported in WB.
 - **Instruction cache:** `make cachecheck` runs all programs, Spike and both fuzzers with the cache in ten configurations (both fill policies, with and without a burst-mode memory)
   (tiny to 4 KiB, latencies 0 to 3); the results must not change and the fuzz totals must equal those without a cache.
   `make icache-report` checks the cost of the fills against their formula, which no functional test can.
+- **Data cache:** `make dcachecheck` runs all programs, Spike, both fuzzers and the exact identity data-wait = latency x
+  (stores + load misses) in five configurations (with and without the instruction cache, data latencies 1 to 5), and
+  `make additive DCACHE=1` checks that, with instruction fetch at 0, a data latency L adds exactly L cycles per store and
+  load miss (36 rows).
 - **External checks:** the decoder's opcode/funct tables against the Cornell CS 3410 reference; the hand-assembled
   `first_loop.mem` and the M encodings against the assembler. The other hand-written words in `decoder_tb.cpp` were not
   individually cross-checked (programs and Spike cover them indirectly).
@@ -151,6 +165,12 @@ the all-zeros value. Traps travel with the instruction and are reported in WB.
 | burst latency forgotten after the first cycle | membrst unit test | `a burst continues after a pause on a ready word` (got 3, expected 0), in the directed part |
 | cache asks for a burst on the first word too | icache unit test | `mem_seq` (got 1, expected 0) from latency 1 |
 | cache never asks for a burst | icache unit test | `mem_seq` (got 0, expected 1) at latency 0 |
+| data cache: a partial store leaves a stale cached word | dcache unit test | `a byte store changes only its lane` (got 0x11223344, expected 0x1122ab44) |
+| data cache: byte lane 1 merges the wrong byte | dcache unit test | `and sees the new value` (got 0x11224444, expected 0x11223344) |
+| data cache: a load miss does not fill the cache | dcache unit test | `mem_req` (got 1, expected 0), even at latency 0 |
+| data cache: a store miss overwrites the resident word | dcache unit test | `with its own data` (got 0x77, expected 0x7722ab44) |
+| data cache: a store hit completes before the memory does | dcache unit test | `ready` from latency 1; the store is lost (a functional failure, not only timing) |
+| data cache: the memory's range is ignored (found by the first test run) | dcache unit test | `mem_req` (got 0, expected 1) on the second out-of-range load; the unfixed cache failed 234 checks with `rdata matches the memory` |
 
 ## 3. Cycle accounting and workloads
 
@@ -474,6 +494,43 @@ test_branch`: instruction latency 3, data latency 0, lines of 2, 4, 8, 16 and 32
 - Rule of thumb from L = 3 only: a line fill pays on code with reuse when B <= 1, on run-once branchy code only when B = 0, and
   with B = 2 the word fill is the right policy. L was not varied.
 
+### 4.11 Data cache (write-through, no write-allocate)
+Data latency 3, instruction latency 0, a 1 KiB cache with 4-word lines (`python3 scripts/dcache_report.py 3 6 2`); total cycles,
+loads and stores retired, load misses, and the share of the cycles saved against no cache:
+
+| Program | latency 0 | no cache | cache | loads | stores | load misses | hit % | saved % |
+|---|---|---|---|---|---|---|---|---|
+| first_loop | 31 | 34 | 34 | 0 | 1 | 0 | 0.0 | 0.0 |
+| test_alu | 240 | 243 | 243 | 0 | 1 | 0 | 0.0 | 0.0 |
+| test_branch | 348 | 351 | 351 | 0 | 1 | 0 | 0.0 | 0.0 |
+| test_jump | 152 | 155 | 155 | 0 | 1 | 0 | 0.0 | 0.0 |
+| test_mem | 369 | 582 | 444 | 55 | 16 | 9 | 83.6 | 23.7 |
+| bench_sort | 31,408 | 56,866 | 44,152 | 4,366 | 4,120 | 128 | 97.1 | 22.4 |
+| bench_sieve | 16,378 | 25,243 | 22,999 | 998 | 1,957 | 250 | 74.9 | 8.9 |
+| bench_calls | 111,395 | 209,336 | 160,067 | 16,523 | 16,124 | 100 | 99.4 | 23.5 |
+| bench_collatz | 19,792 | 19,795 | 19,795 | 0 | 1 | 0 | 0.0 | 0.0 |
+| bench_ras_stress | 14,666 | 14,669 | 14,669 | 0 | 1 | 0 | 0.0 | 0.0 |
+| test_muldiv | 36,403 | 44,086 | 44,086 | 2,560 | 1 | 2,560 | 0.0 | 0.0 |
+| bench_mix_m | 126,391 | 138,490 | 129,511 | 3,600 | 433 | 607 | 83.1 | 6.5 |
+
+- Exact identities, all 12 rows: without a cache, cycles - cycles(latency 0) = L x (loads + stores); with it, = L x (stores + load
+  misses) (`bench_sort`: 56,866 - 31,408 = 25,458 = 3 x 8,486; 44,152 - 31,408 = 12,744 = 3 x (4,120 + 128)).
+- Predictions made before running: hit rate above 95% (97.1%) and about 20% saved (22.4%) for `bench_sort`; above 99% (99.4%)
+  and 20% to 25% (23.5%) for `bench_calls`; about 75% (74.9%) for `bench_sieve`; 70% to 95% (83.1%) for `bench_mix_m`; nothing saved
+  for the two programs without data accesses.
+- Write-through leaves the stores' share of the data wait in place, so only the loads' share can be removed:
+
+| | data wait, no cache -> cache | removed | stores' share of the memory operations |
+|---|---|---|---|
+| bench_sort | 25,458 -> 12,744 | 49.9% | 48.6% |
+| bench_calls | 97,941 -> 48,672 | 50.3% | 49.4% |
+| bench_sieve | 8,865 -> 6,621 | 25.3% | 66.2% |
+| bench_mix_m | 12,099 -> 3,120 | 74.2% | 10.7% |
+| test_mem | 213 -> 75 | 64.8% | 22.5% |
+
+- `test_muldiv` reads a 10 KB table once (2,560 loads, all misses): a word-granular cache cannot help streaming reads, and costs
+  nothing either.
+
 ## 5. Mistakes and lessons
 - The `BYPASS` loop in the single-cycle core was found while designing it, not by a test.
 - Forwarding a load took its address: the directed programs passed, the fuzzer failed 199 of 200 seeds.
@@ -524,9 +581,20 @@ test_branch`: instruction latency 3, data latency 0, lines of 2, 4, 8, 16 and 32
   unexplained error term (+1.65%) outweighs the 500 cycles the model expects to be saved.
 - I expected a line-size optimum to need a burst latency of at least 1; `test_branch` already has one at B = 0 (16 words).
 
+- The first data cache updated a cached word on every store hit, which is coherent only where the memory accepts stores. An
+  address outside the memory (a model of an unmapped address) in the unit test's random pool exposed it (234 failures: the
+  cache disagreed with the memory); no program was affected, since only the exit store is unmapped. Only addresses inside
+  the memory are cached now.
+- My fix failed the lint (unused bits of a signal), the third time a lint caught my own change; and mutations with `!` inside
+  double quotes did not run in an interactive shell (history expansion), which voided two of six mutation results. The mutation
+  helper now disables history expansion and reports `MUTATION NOT APPLIED`.
+- The cache-on SoC results were first obtained on the unfixed cache; they were re-run after the fix and were identical.
+
 ## 6. Open items
-- Instruction cache: associativity and replacement; the unexplained parts of 4.10 (the model error that grows with line size,
-  the `test_branch` zigzag at B = 1); a larger workload (CoreMark). Then the data cache (write policy first).
+- Data cache: write-back with write-allocate against write-through (the stores' share is the floor: about half of the data
+  wait on `bench_sort` and `bench_calls`, two thirds on `bench_sieve`); a whole-line fill with a burst-capable data port.
+- Caches: associativity and replacement; the unexplained parts of 4.10 (the model error that grows with line size, the
+  `test_branch` zigzag at B = 1); a larger workload (CoreMark).
 - riscv-tests and CoreMark/Dhrystone; a larger workload for predictor and cache capacity questions.
 - CSRs and real exceptions (misaligned accesses and ecall/ebreak currently stop the core); fence is a no-op.
 - Unconfirmed explanations above (gshare vs model, return-stack depth, the 109 unattributed redirects, the gshare

@@ -16,7 +16,10 @@ module soc_top #(
   parameter int ICACHE_ENABLE    = 0,  // 1: instruction cache between the core and the memory
   parameter int ICACHE_SETS_LOG2 = 6,
   parameter int ICACHE_LINE_LOG2 = 2,
-  parameter int ICACHE_WORD_FILL = 0   // 0: a miss fills the whole line, 1: only the word asked for
+  parameter int ICACHE_WORD_FILL = 0,  // 0: a miss fills the whole line, 1: only the word asked for
+  parameter int DCACHE_ENABLE    = 0,  // 1: data cache between the core and the memory (write-through, no write-allocate)
+  parameter int DCACHE_SETS_LOG2 = 6,
+  parameter int DCACHE_LINE_LOG2 = 2
   /* verilator lint_on UNUSEDPARAM */
 ) (
   input  logic        clk,
@@ -39,16 +42,19 @@ module soc_top #(
   output logic        perf_bubble,         // the write-back slot is a bubble, and why (see core_pipe)
   output logic [2:0]  perf_cause,
   output logic        perf_fetch,          // an instruction fetch is accepted into IF/ID (pipeline only)
-  output logic        perf_imiss           // an instruction-cache line fill starts
+  output logic        perf_imiss,          // an instruction-cache line fill starts
+  output logic        perf_dmiss           // a data-cache load miss starts
 );
 
   // Memory starts here, and so does the PC after reset (Spike's default layout)
   localparam logic [31:0] BASE = 32'h8000_0000;
-  // The single-cycle core cannot wait for memory, so it always runs with latency 0 and without the cache
+  localparam int MEM_WORDS = 16384;        // 64 KiB: the memory's size, also the data cache's cacheable range
+  // The single-cycle core cannot wait for memory, so it always runs with latency 0 and without caches
   localparam int ILAT = (PIPELINED != 0) ? IMEM_LATENCY : 0;
   localparam int DLAT = (PIPELINED != 0) ? DMEM_LATENCY : 0;
   localparam int IBU  = (PIPELINED != 0) ? IMEM_BURST : 0;
-  localparam bit CACHED = (PIPELINED != 0) && (ICACHE_ENABLE != 0);
+  localparam bit CACHED  = (PIPELINED != 0) && (ICACHE_ENABLE != 0);
+  localparam bit DCACHED = (PIPELINED != 0) && (DCACHE_ENABLE != 0);
 
   logic [31:2] imem_addr, dmem_addr;       // what the core asks for
   logic [31:0] imem_rdata, dmem_wdata, dmem_rdata;
@@ -61,6 +67,11 @@ module soc_top #(
   logic [31:0] mem_irdata;
   logic        mem_iready;
   logic        mem_iseq;                   // the fetch continues a burst
+  logic        mem_dreq;                   // what reaches the memory's data port
+  logic [31:2] mem_daddr;
+  logic [3:0]  mem_dbe;
+  logic [31:0] mem_dwdata, mem_drdata;
+  logic        mem_dready;
 
   if (PIPELINED != 0) begin : g_pipe
     core_pipe #(
@@ -116,11 +127,30 @@ module soc_top #(
     assign perf_imiss = 1'b0;
   end
 
-  mem #(.BASE(BASE), .ILATENCY(ILAT), .DLATENCY(DLAT), .IBURST(IBU)) u_mem (
+  // The data side: straight to the memory, or through the cache
+  if (DCACHED) begin : g_dcache
+    dcache #(.SETS_LOG2(DCACHE_SETS_LOG2), .LINE_LOG2(DCACHE_LINE_LOG2), .BASE(BASE), .WORDS(MEM_WORDS)) u_dcache (
+      .clk(clk), .rst(rst),
+      .req(dmem_req), .addr(dmem_addr), .be(dmem_be), .wdata(dmem_wdata), .rdata(dmem_rdata), .ready(dmem_ready),
+      .mem_req(mem_dreq), .mem_addr(mem_daddr), .mem_be(mem_dbe), .mem_wdata(mem_dwdata),
+      .mem_rdata(mem_drdata), .mem_ready(mem_dready),
+      .miss_start(perf_dmiss)
+    );
+  end else begin : g_nodcache
+    assign mem_dreq   = dmem_req;
+    assign mem_daddr  = dmem_addr;
+    assign mem_dbe    = dmem_be;
+    assign mem_dwdata = dmem_wdata;
+    assign dmem_rdata = mem_drdata;
+    assign dmem_ready = mem_dready;
+    assign perf_dmiss = 1'b0;
+  end
+
+  mem #(.BASE(BASE), .WORDS(MEM_WORDS), .ILATENCY(ILAT), .DLATENCY(DLAT), .IBURST(IBU)) u_mem (
     .clk(clk), .rst(rst),
     .iaddr(mem_iaddr), .iseq(mem_iseq), .irdata(mem_irdata), .iready(mem_iready),
-    .dreq(dmem_req), .daddr(dmem_addr), .dbe(dmem_be), .dwdata(dmem_wdata), .drdata(dmem_rdata),
-    .dready(dmem_ready)
+    .dreq(mem_dreq), .daddr(mem_daddr), .dbe(mem_dbe), .dwdata(mem_dwdata), .drdata(mem_drdata),
+    .dready(mem_dready)
   );
 
 endmodule
