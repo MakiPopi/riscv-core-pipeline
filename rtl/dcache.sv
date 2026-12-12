@@ -57,7 +57,9 @@ module dcache #(
   // Only addresses inside the memory are cached. The memory ignores stores outside it and reads zero there, so a cached
   // copy updated by such a store would disagree with the memory (the way an uncacheable region works in a real system).
   localparam int AW = $clog2(WORDS);
-  logic [31:2] moff;
+  /* verilator lint_off UNUSEDSIGNAL */
+  logic [31:2] moff;               // only the bits above the memory's index are used here
+  /* verilator lint_on UNUSEDSIGNAL */
   logic        in_range;
   assign moff     = addr - BASE[31:2];
   assign in_range = (moff[31:AW+2] == '0);
