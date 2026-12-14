@@ -4,7 +4,7 @@ State of the project: an RV32IM core in two versions (a single-cycle baseline, a
 prediction, a return-address stack and an iterative multiply/divide unit), checked against Spike with directed programs
 and a fuzzer, with cycle accounting and measurements on five benchmark kernels. Memory latency is configurable (instruction and data separately), with a direct-mapped instruction cache; the data cache
 is next. Tags: v0.1 single-cycle, v0.2 pipeline, v0.3 predictor, v0.4 return stack, v0.5 M extension, v0.6 memory
-latency, v0.7 instruction cache, v0.8 word-granular fill, v0.9 burst-mode memory, v0.10 line-size sweep, v0.11 data cache.
+latency, v0.7 instruction cache, v0.8 word-granular fill, v0.9 burst-mode memory, v0.10 line-size sweep, v0.11 data cache, v0.12 write-back data cache.
 
 ## 1. Architecture
 
@@ -87,6 +87,15 @@ the all-zeros value. Traps travel with the instruction and are reported in WB.
   nothing special. Only addresses inside the memory are cached: the memory ignores stores outside it, so a cached copy
   updated by such a store would disagree with it. `perf_dmiss` counts load misses (`dcache: misses=N` in the PERF line).
   The single-cycle core never uses the cache.
+- Write-back data cache (`dcache_wb.sv`, `DCACHE_WB=1`): direct-mapped, write-allocate, one valid and one dirty bit per word,
+  one tag per set. The only state is in the arrays, so an abandoned request leaves a consistent cache. A hit (load or store)
+  is ready at once, and a store hit sets the dirty bit. A request that finds another line in its set with dirty words first
+  writes them back, one word per memory write, lowest index first (each completed write clears its dirty bit). Then a
+  full-word store allocates without fetching, and a load or a partial store fetches its word (a partial store merges its
+  bytes into it). A fetch that takes over a set replaces the tag and invalidates the set's other words. Addresses outside
+  the memory go straight to it. Dirty words stay in the cache at the end of a run, so the memory differs from that of a
+  write-through run; the trace and Spike compare retired values and are unaffected. `perf_dmiss` counts memory reads
+  started and `perf_dwb` dirty words written back (`dcache: misses=N writebacks=M`).
 
 **Configuration (Makefile variables)**
 
@@ -101,11 +110,12 @@ the all-zeros value. Traps travel with the instruction and are reported in WB.
 | `ICACHE_FILL` | `0` | cache fill policy: 0 = a miss fills the whole line, 1 = a miss fetches only the word asked for |
 | `IMEM_BURST` | `IMEM_LATENCY` | extra cycles of an instruction fetch that continues a burst (at most `IMEM_LATENCY`); only the whole-line cache asks for bursts |
 | `DCACHE`, `DCACHE_SETS`, `DCACHE_LINE` | `0`, `6`, `2` | data cache on/off (write-through, no write-allocate), log2 of the sets, log2 of the words per line |
+| `DCACHE_WB` | `0` | data cache write policy: 0 = write-through, no write-allocate; 1 = write-back, write-allocate |
 | `MUL_BITS`, `DIV_BITS` | `4`, `2` | result bits per cycle; must divide 32 |
 
 ## 2. Verification
 
-- **Unit testbenches** for every module (`make test`, about 84 million checks): hand-derived directed cases plus random
+- **Unit testbenches** for every module (`make test`, about 103 million checks): hand-derived directed cases plus random
   cases against an independent C++ model; the decoder is also swept over every opcode/funct3/funct7 combination.
 - **Programs** (`make programs`): 12 self-checking programs, whose exit code names the first failing check.
 - **Spike co-simulation** (`make cosim`): every retired instruction (PC, word, register and memory effects) of the 12
@@ -121,9 +131,13 @@ the all-zeros value. Traps travel with the instruction and are reported in WB.
   (tiny to 4 KiB, latencies 0 to 3); the results must not change and the fuzz totals must equal those without a cache.
   `make icache-report` checks the cost of the fills against their formula, which no functional test can.
 - **Data cache:** `make dcachecheck` runs all programs, Spike, both fuzzers and the exact identity data-wait = latency x
-  (stores + load misses) in five configurations (with and without the instruction cache, data latencies 1 to 5), and
+  (stores + load misses) in ten configurations (both write policies, with and without the instruction cache, data latencies 1 to 5), and
   `make additive DCACHE=1` checks that, with instruction fetch at 0, a data latency L adds exactly L cycles per store and
   load miss (36 rows).
+- **Write-back cache:** besides a cycle-by-cycle model, its unit test checks that every load returns the last value stored (a
+  reference memory independent of the cache) and that for every touched address the cache or the memory holds that value, a
+  clean cached word equals the memory and dirty implies valid. `make waitcheck DCACHE=1 DCACHE_WB=1` checks the identity
+  data-wait = (L + 1) x write-backs + L x reads + L x accesses outside the memory.
 - **External checks:** the decoder's opcode/funct tables against the Cornell CS 3410 reference; the hand-assembled
   `first_loop.mem` and the M encodings against the assembler. The other hand-written words in `decoder_tb.cpp` were not
   individually cross-checked (programs and Spike cover them indirectly).
@@ -171,6 +185,14 @@ the all-zeros value. Traps travel with the instruction and are reported in WB.
 | data cache: a store miss overwrites the resident word | dcache unit test | `with its own data` (got 0x77, expected 0x7722ab44) |
 | data cache: a store hit completes before the memory does | dcache unit test | `ready` from latency 1; the store is lost (a functional failure, not only timing) |
 | data cache: the memory's range is ignored (found by the first test run) | dcache unit test | `mem_req` (got 0, expected 1) on the second out-of-range load; the unfixed cache failed 234 checks with `rdata matches the memory` |
+| write-back: no write-back on eviction | dcache_wb unit test | `mem_addr`, `mem_be`, `mem_wdata` |
+| write-back: a store hit does not set the dirty bit | dcache_wb unit test | `mem_addr`: the wrong word is written back first |
+| write-back: a partial store does not fetch its word | dcache_wb unit test | `mem_req` (got 0, expected 1) |
+| write-back: the write-back carries the wrong word's data | dcache_wb unit test | `mem_wdata`; the second dirty word never reaches the memory |
+| write-back: the dirty bit is not cleared after the write | dcache_wb unit test | `mem_addr`: the same word is written back again |
+| write-back: the write goes to the new line's address | dcache_wb unit test | `mem_addr` and `rdata is the last value stored` (an update is lost) |
+| write-back: the memory's range is ignored | dcache_wb unit test | `miss_start` (got 1, expected 0) |
+| write-back: a takeover keeps the old valid bits | dcache_wb unit test | `mem_req` and `miss_start`: a stale word hits and the read never starts |
 
 ## 3. Cycle accounting and workloads
 
@@ -531,6 +553,33 @@ loads and stores retired, load misses, and the share of the cycles saved against
 - `test_muldiv` reads a 10 KB table once (2,560 loads, all misses): a word-granular cache cannot help streaming reads, and costs
   nothing either.
 
+### 4.12 Write-back data cache
+Data latency 3, instruction latency 0, 1 KiB cache with 4-word lines (`python3 scripts/dcache_report.py 3 6 2`); total cycles:
+
+| Program | latency 0 | no cache | write-through | write-back | reads | write-backs | write-back vs write-through |
+|---|---|---|---|---|---|---|---|
+| test_mem | 369 | 582 | 444 | 390 | 6 | 0 | -12.2% |
+| bench_sort | 31,408 | 56,866 | 44,152 | 31,411 | 0 | 0 | -28.9% |
+| bench_sieve | 16,378 | 25,243 | 22,999 | 17,131 | 250 | 0 | -25.5% |
+| bench_calls | 111,395 | 209,336 | 160,067 | 111,430 | 4 | 5 | -30.4% |
+| bench_mix_m | 126,391 | 138,490 | 129,511 | 129,099 | 467 | 326 | -0.3% |
+| test_muldiv | 36,403 | 44,086 | 44,086 | 44,086 | 2,560 | 0 | 0.0% |
+
+`first_loop`, `test_alu`, `test_branch`, `test_jump`, `bench_collatz` and `bench_ras_stress` access data only with the exit
+store and take 34 / 243 / 351 / 155 / 19,795 / 14,669 cycles in all three configurations.
+
+- Exact identity, all 12 rows: cycles - cycles(latency 0) = (L + 1) x write-backs + L x reads + L x accesses outside the memory
+  (the exit store). `bench_mix_m`: 129,099 - 126,391 = 2,708 = 4 x 326 + 3 x 467 + 3; `bench_calls`: 35 = 4 x 5 + 3 x 4 + 3;
+  `bench_sieve`: 753 = 3 x 250 + 3; `test_mem`: 21 = 3 x 6 + 3.
+- `bench_sort` has no reads and no write-backs: each array word is first written in full, so it is allocated without a fetch, and
+  the 512 B array fits. Its data wait falls from 12,744 cycles (write-through) to the 3 of the exit store; `bench_calls`
+  from 48,672 to 35 (99.9%). `bench_sieve`: byte stores are partial, so the first touch of each word fetches (250 reads).
+- `bench_mix_m` is the exception: its arrays (3 x 576 B = 1,728 B) exceed the cache, so 467 reads and 326 write-backs
+  remain and write-back gains only 0.3%.
+- Predictions made before running: `bench_sort` 31,411 to 31,560 (31,411), `bench_calls` 111,400 to 111,700 (111,430),
+  `bench_sieve` 16,400 to 17,600 (17,131), `bench_mix_m` 126,391 to 129,511 (129,099); savings of about 29% and 30% over
+  write-through (28.9% and 30.4%).
+
 ## 5. Mistakes and lessons
 - The `BYPASS` loop in the single-cycle core was found while designing it, not by a test.
 - Forwarding a load took its address: the directed programs passed, the fuzzer failed 199 of 200 seeds.
@@ -590,9 +639,16 @@ loads and stores retired, load misses, and the share of the cycles saved against
   helper now disables history expansion and reports `MUTATION NOT APPLIED`.
 - The cache-on SoC results were first obtained on the unfixed cache; they were re-run after the fix and were identical.
 
+- The first failing check of the write-back mutation "a takeover keeps the old valid bits" was `mem_req` and `miss_start`, not
+  `ready` or `rdata` as I predicted: the stale word hits and skips the memory read, which the per-cycle request checks see
+  first.
+- The independent properties of the write-back test (the last value stored, coherence) caught a write-back to the wrong address
+  directly (`rdata is the last value stored`); a model compared only cycle by cycle would see it only through `mem_addr`.
+
 ## 6. Open items
-- Data cache: write-back with write-allocate against write-through (the stores' share is the floor: about half of the data
-  wait on `bench_sort` and `bench_calls`, two thirds on `bench_sieve`); a whole-line fill with a burst-capable data port.
+- Data cache: a whole-line fill with a burst-capable data port (both data caches fetch one word at a time); size and
+  associativity: `bench_mix_m` is the one program where write-back does not help (-0.3%), because its 1,728 bytes of
+  arrays exceed the 1 KiB cache.
 - Caches: associativity and replacement; the unexplained parts of 4.10 (the model error that grows with line size, the
   `test_branch` zigzag at B = 1); a larger workload (CoreMark).
 - riscv-tests and CoreMark/Dhrystone; a larger workload for predictor and cache capacity questions.

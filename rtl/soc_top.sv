@@ -2,24 +2,25 @@ module soc_top #(
   parameter int PIPELINED = 0,         // 0: single-cycle core, 1: 5-stage pipeline
   // Settings of the pipeline (ignored by the single-cycle core)
   /* verilator lint_off UNUSEDPARAM */
-  parameter int BP_ENABLE        = 1,
-  parameter int BP_INDEX_BITS    = 10,
-  parameter int BP_HIST_BITS     = 10,
-  parameter int BTB_INDEX_BITS   = 6,
-  parameter int RAS_ENABLE       = 1,
-  parameter int RAS_DEPTH_LOG2   = 3,
-  parameter int MUL_BITS         = 4,
-  parameter int DIV_BITS         = 2,
-  parameter int IMEM_LATENCY     = 0,  // extra cycles per instruction fetch
-  parameter int IMEM_BURST       = IMEM_LATENCY,  // extra cycles of a fetch that continues a burst (at most IMEM_LATENCY)
-  parameter int DMEM_LATENCY     = 0,  // extra cycles per data access
-  parameter int ICACHE_ENABLE    = 0,  // 1: instruction cache between the core and the memory
-  parameter int ICACHE_SETS_LOG2 = 6,
-  parameter int ICACHE_LINE_LOG2 = 2,
-  parameter int ICACHE_WORD_FILL = 0,  // 0: a miss fills the whole line, 1: only the word asked for
-  parameter int DCACHE_ENABLE    = 0,  // 1: data cache between the core and the memory (write-through, no write-allocate)
-  parameter int DCACHE_SETS_LOG2 = 6,
-  parameter int DCACHE_LINE_LOG2 = 2
+  parameter int BP_ENABLE         = 1,
+  parameter int BP_INDEX_BITS     = 10,
+  parameter int BP_HIST_BITS      = 10,
+  parameter int BTB_INDEX_BITS    = 6,
+  parameter int RAS_ENABLE        = 1,
+  parameter int RAS_DEPTH_LOG2    = 3,
+  parameter int MUL_BITS          = 4,
+  parameter int DIV_BITS          = 2,
+  parameter int IMEM_LATENCY      = 0,  // extra cycles per instruction fetch
+  parameter int IMEM_BURST        = IMEM_LATENCY,  // extra cycles of a fetch that continues a burst (at most IMEM_LATENCY)
+  parameter int DMEM_LATENCY      = 0,  // extra cycles per data access
+  parameter int ICACHE_ENABLE     = 0,  // 1: instruction cache between the core and the memory
+  parameter int ICACHE_SETS_LOG2  = 6,
+  parameter int ICACHE_LINE_LOG2  = 2,
+  parameter int ICACHE_WORD_FILL  = 0,  // 0: a miss fills the whole line, 1: only the word asked for
+  parameter int DCACHE_ENABLE     = 0,  // 1: data cache between the core and the memory
+  parameter int DCACHE_SETS_LOG2  = 6,
+  parameter int DCACHE_LINE_LOG2  = 2,
+  parameter int DCACHE_WRITE_BACK = 0   // 0: write-through, no write-allocate; 1: write-back, write-allocate
   /* verilator lint_on UNUSEDPARAM */
 ) (
   input  logic        clk,
@@ -43,7 +44,8 @@ module soc_top #(
   output logic [2:0]  perf_cause,
   output logic        perf_fetch,          // an instruction fetch is accepted into IF/ID (pipeline only)
   output logic        perf_imiss,          // an instruction-cache line fill starts
-  output logic        perf_dmiss           // a data-cache load miss starts
+  output logic        perf_dmiss,          // a data-cache memory read starts
+  output logic        perf_dwb             // a dirty word is written back by the write-back data cache
 );
 
   // Memory starts here, and so does the PC after reset (Spike's default layout)
@@ -127,15 +129,26 @@ module soc_top #(
     assign perf_imiss = 1'b0;
   end
 
-  // The data side: straight to the memory, or through the cache
+  // The data side: straight to the memory, or through a write-through or a write-back cache
   if (DCACHED) begin : g_dcache
-    dcache #(.SETS_LOG2(DCACHE_SETS_LOG2), .LINE_LOG2(DCACHE_LINE_LOG2), .BASE(BASE), .WORDS(MEM_WORDS)) u_dcache (
-      .clk(clk), .rst(rst),
-      .req(dmem_req), .addr(dmem_addr), .be(dmem_be), .wdata(dmem_wdata), .rdata(dmem_rdata), .ready(dmem_ready),
-      .mem_req(mem_dreq), .mem_addr(mem_daddr), .mem_be(mem_dbe), .mem_wdata(mem_dwdata),
-      .mem_rdata(mem_drdata), .mem_ready(mem_dready),
-      .miss_start(perf_dmiss)
-    );
+    if (DCACHE_WRITE_BACK != 0) begin : g_wb
+      dcache_wb #(.SETS_LOG2(DCACHE_SETS_LOG2), .LINE_LOG2(DCACHE_LINE_LOG2), .BASE(BASE), .WORDS(MEM_WORDS)) u_dcache (
+        .clk(clk), .rst(rst),
+        .req(dmem_req), .addr(dmem_addr), .be(dmem_be), .wdata(dmem_wdata), .rdata(dmem_rdata), .ready(dmem_ready),
+        .mem_req(mem_dreq), .mem_addr(mem_daddr), .mem_be(mem_dbe), .mem_wdata(mem_dwdata),
+        .mem_rdata(mem_drdata), .mem_ready(mem_dready),
+        .miss_start(perf_dmiss), .wb_done(perf_dwb)
+      );
+    end else begin : g_wt
+      dcache #(.SETS_LOG2(DCACHE_SETS_LOG2), .LINE_LOG2(DCACHE_LINE_LOG2), .BASE(BASE), .WORDS(MEM_WORDS)) u_dcache (
+        .clk(clk), .rst(rst),
+        .req(dmem_req), .addr(dmem_addr), .be(dmem_be), .wdata(dmem_wdata), .rdata(dmem_rdata), .ready(dmem_ready),
+        .mem_req(mem_dreq), .mem_addr(mem_daddr), .mem_be(mem_dbe), .mem_wdata(mem_dwdata),
+        .mem_rdata(mem_drdata), .mem_ready(mem_dready),
+        .miss_start(perf_dmiss)
+      );
+      assign perf_dwb = 1'b0;
+    end
   end else begin : g_nodcache
     assign mem_dreq   = dmem_req;
     assign mem_daddr  = dmem_addr;
@@ -144,6 +157,7 @@ module soc_top #(
     assign dmem_rdata = mem_drdata;
     assign dmem_ready = mem_dready;
     assign perf_dmiss = 1'b0;
+    assign perf_dwb   = 1'b0;
   end
 
   mem #(.BASE(BASE), .WORDS(MEM_WORDS), .ILATENCY(ILAT), .DLATENCY(DLAT), .IBURST(IBU)) u_mem (

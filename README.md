@@ -21,7 +21,8 @@ measured with cycle accounting that attributes every lost cycle to a cause.
 - [x] Burst-mode memory: the whole-line fill with bursts beats both no cache and the word fill
 - [x] Line-size optimum: it shrinks as the burst latency approaches the access latency
 - [x] Data cache: write-through, no write-allocate; exact wait identity (`make dcachecheck`)
-- [ ] Write-back data cache, associativity, a workload with larger code (next)
+- [x] Write-back data cache (write-allocate, per-word dirty bits), compared with write-through, with exact cost identities
+- [ ] Cache size and associativity sweeps, a workload with larger code (next)
 - [ ] riscv-tests, CoreMark/Dhrystone
 - [ ] CSRs and exceptions
 - [ ] Stretch: superscalar / out-of-order, FPGA synthesis
@@ -73,6 +74,8 @@ Memory latency (extra cycles per access, instruction and data), pipeline IPC:
   `test_alu` it is 32 words at B = 0, 16 at B = 1 and 2 at B = 2, and from B = 1 on, run-once branchy code is slower with
   a line fill than without a cache. A write-through data cache (1 KiB, data latency 3) hits 97% to 99% of the loads of
   `bench_sort` and `bench_calls` and removes half of their data wait; the other half is stores, which write-through cannot hide.
+  A write-back cache removes it: `bench_sort` takes 31,411 cycles, 3 more than with no memory latency at all (write-through
+  44,152, no cache 56,866), and `bench_calls` 111,430 against 160,067 and 209,336.
 - An offline model fed with the programs' branch traces predicted the hardware's redirect counts (the trace-derived
   count equals the hardware's exactly; for bimodal the model's mispredictions plus calls and returns, to within 1 or 2).
   It also predicted that bimodal is slower than no prediction on recursive code (0.796 vs 0.802) while gshare is 5%
@@ -83,13 +86,13 @@ Memory latency (extra cycles per access, instruction and data), pipeline IPC:
 Details, caveats and the guesses that turned out wrong: `docs/design-notes.md`.
 
 ## Verification
-- **Unit testbenches** for every module (about 84 million checks): hand-derived directed cases plus random cases
+- **Unit testbenches** for every module (about 103 million checks): hand-derived directed cases plus random cases
   against an independent C++ model (`make test`).
 - **Spike co-simulation:** every retired instruction (PC, word, register and memory effects) of the 12 programs,
   230,706 instructions, is identical to Spike (`make cosim`).
 - **Fuzzing:** seeded random programs compared with Spike, with and without M instructions; 411,006 and 411,536
   instructions identical in the 500-program runs (`make fuzz`, `make fuzz FUZZ_M=m`).
-- **Mutation checks:** 40 faults planted in the RTL, among them a wrong shift, a signed/unsigned compare, a hazard check
+- **Mutation checks:** 48 faults planted in the RTL, among them a wrong shift, a signed/unsigned compare, a hazard check
   missing a source register, an unrestored predictor history, a BTB hit that ignores its tag, a broken return-stack
   repair and a multiplier held wrongly, were each caught by the intended test (table in the design notes).
 
@@ -100,7 +103,7 @@ Details, caveats and the guesses that turned out wrong: `docs/design-notes.md`.
     sw/        test programs and benchmark kernels, startup code, linker script
     scripts/   bin2mem.py, cosim.py, fuzz.py, gen_random.py, gen_muldiv_test.py, bp_sim.py, perf_table.py,
                unit.sh, check_wait.py, check_additive.py, cachecheck.sh, icache_report.py, icache_sweep.py,
-               gen_bigloop.py, dcachecheck.sh, dcache_report.py
+               gen_bigloop.py, dcachecheck.sh, dcache_report.py, mutate.py
     docs/      design notes
 
 ## Requirements
@@ -123,7 +126,7 @@ Verilator 5.x, a C++ compiler, Python 3, the RISC-V binutils and gcc (on Ubuntu:
     make icache-report   # what the cache saves, against its miss counts
     python3 scripts/icache_sweep.py 3 bench_bigloop test_alu   # cache size x line size sweep (slow)
     # SWEEP_SIZES, SWEEP_LINES, IMEM_BURST and ICACHE_FILL select what is swept
-    make dcachecheck     # programs, Spike, fuzzers and the exact wait identity with the data cache in five configurations
+    make dcachecheck     # programs, Spike, fuzzers and the exact wait identity with the data cache in ten configurations (both write policies)
     python3 scripts/dcache_report.py 3 6 2   # what the data cache saves, with exact checks (slow)
     make help            # targets and variables
     make run PROG=test_alu                     # one program with a full trace
@@ -133,5 +136,5 @@ Variables, usable with any of the above: `CORE=single|pipe`, `PRED=gshare|bimoda
 `RAS_DEPTH=<log2 entries>`, `BTB_BITS=<log2 entries>`, `MUL_BITS=<n> DIV_BITS=<n>` (result bits per cycle),
 `MEM_LATENCY=<n>` (or `IMEM_LATENCY` and `DMEM_LATENCY` separately), `ICACHE=1` with `ICACHE_SETS` and `ICACHE_LINE`
 (log2 of the sets and of the words per line), `ICACHE_FILL=1` for the word-granular fill, `IMEM_BURST=<n>` for the
-burst latency of the memory's instruction port, `DCACHE=1` with `DCACHE_SETS` and `DCACHE_LINE` for the data cache.
+burst latency of the memory's instruction port, `DCACHE=1` with `DCACHE_SETS` and `DCACHE_LINE` for the data cache (`DCACHE_WB=1` for write-back).
 A program ends by storing its exit code to 0x20000000 (Spike has a built-in device at 0x10000000); 0 means pass.
