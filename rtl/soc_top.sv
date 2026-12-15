@@ -20,7 +20,8 @@ module soc_top #(
   parameter int DCACHE_ENABLE     = 0,  // 1: data cache between the core and the memory
   parameter int DCACHE_SETS_LOG2  = 6,
   parameter int DCACHE_LINE_LOG2  = 2,
-  parameter int DCACHE_WRITE_BACK = 0   // 0: write-through, no write-allocate; 1: write-back, write-allocate
+  parameter int DCACHE_WRITE_BACK = 0,  // 0: write-through, no write-allocate; 1: write-back, write-allocate
+  parameter int DCACHE_WAYS       = 1   // associativity of the write-back cache (1, 2 or 4)
   /* verilator lint_on UNUSEDPARAM */
 ) (
   input  logic        clk,
@@ -132,7 +133,8 @@ module soc_top #(
   // The data side: straight to the memory, or through a write-through or a write-back cache
   if (DCACHED) begin : g_dcache
     if (DCACHE_WRITE_BACK != 0) begin : g_wb
-      dcache_wb #(.SETS_LOG2(DCACHE_SETS_LOG2), .LINE_LOG2(DCACHE_LINE_LOG2), .BASE(BASE), .WORDS(MEM_WORDS)) u_dcache (
+      dcache_wb #(.SETS_LOG2(DCACHE_SETS_LOG2), .LINE_LOG2(DCACHE_LINE_LOG2), .WAYS(DCACHE_WAYS), .BASE(BASE),
+                  .WORDS(MEM_WORDS)) u_dcache (
         .clk(clk), .rst(rst),
         .req(dmem_req), .addr(dmem_addr), .be(dmem_be), .wdata(dmem_wdata), .rdata(dmem_rdata), .ready(dmem_ready),
         .mem_req(mem_dreq), .mem_addr(mem_daddr), .mem_be(mem_dbe), .mem_wdata(mem_dwdata),

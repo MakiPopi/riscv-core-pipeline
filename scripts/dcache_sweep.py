@@ -14,6 +14,7 @@ import sys
 
 SIZES = [int(x) for x in os.environ.get("SWEEP_SIZES", "512 1024 2048 4096 8192").split()]     # bytes
 LINE = int(os.environ.get("SWEEP_LINE", "2"))
+WAYS = int(os.environ.get("SWEEP_WAYS", "1"))     # associativity of the write-back cache (the write-through cache is direct-mapped)
 EXPECT = {"first_loop": 15}
 PERF = re.compile(r"PERF: cycles=(\d+) instructions=(\d+) .*dcache: misses=(\d+) writebacks=(\d+)")
 
@@ -24,7 +25,7 @@ def sh(args):
 
 def measure(programs, lat, cache, wb=False, sets=6):
     r = sh(["make", "-s", "soc", "IMEM_LATENCY=0", "ICACHE=0", f"DMEM_LATENCY={lat}", f"DCACHE={int(cache)}",
-            f"DCACHE_WB={int(wb)}", f"DCACHE_SETS={sets}", f"DCACHE_LINE={LINE}"])
+            f"DCACHE_WB={int(wb)}", f"DCACHE_SETS={sets}", f"DCACHE_LINE={LINE}", f"DCACHE_WAYS={WAYS if wb else 1}"])
     if r.returncode != 0:
         sys.exit("SoC build failed:\n" + r.stdout + r.stderr)
     out = {}
@@ -48,12 +49,13 @@ def main():
     grid = {}
     for size in SIZES:
         sets = (size // (4 << LINE)).bit_length() - 1
+        sets_wb = (size // ((4 << LINE) * WAYS)).bit_length() - 1          # sets per way
         grid[(size, False)] = measure(programs, lat, True, False, sets)
-        grid[(size, True)] = measure(programs, lat, True, True, sets)
+        grid[(size, True)] = measure(programs, lat, True, True, sets_wb)
     for p in programs:
         print(f"\n{p}: cycles (reads started / dirty words written back).  latency 0: {zero[p][0]}   "
               f"data latency {lat}, no cache: {nocache[p][0]}")
-        print(f"{'cache size':>12s}{'write-through':>22s}{'write-back':>30s}")
+        print(f"{'cache size':>12s}{'write-through':>22s}{f'write-back, {WAYS}-way':>30s}")
         for size in SIZES:
             c1, r1, _ = grid[(size, False)][p]
             c2, r2, w2 = grid[(size, True)][p]

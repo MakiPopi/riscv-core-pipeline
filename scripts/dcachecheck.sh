@@ -1,15 +1,16 @@
 #!/bin/bash
-# Run every program, Spike and the fuzzers with the data cache in several configurations (sets log2, line log2,
-# instruction latency, data latency, instruction cache 0/1, write policy 0 = write-through / 1 = write-back), and check the
-# exact identity for the policy. A cache changes timing and never results, so every check must pass, and the fuzz totals
+# Run every program, Spike and the fuzzers with the data cache in several configurations (sets log2 per way, line log2,
+# instruction latency, data latency, instruction cache 0/1, write policy 0 = write-through / 1 = write-back, ways), and check
+# the exact identity for the policy. A cache changes timing and never results, so every check must pass, and the fuzz totals
 # (retired instructions) must equal those without a cache: 45405 and 45409.
 cd "$(dirname "$0")/.." || exit 1
 PROGS="first_loop test_alu test_branch test_jump test_mem bench_sort bench_sieve bench_calls bench_collatz bench_ras_stress test_muldiv bench_mix_m"
 status=0
-for cfg in "1 1 0 1 0 0" "2 2 0 3 0 0" "4 2 3 3 1 0" "6 3 1 2 1 0" "5 1 0 5 0 0" \
-           "1 1 0 1 0 1" "2 2 0 3 0 1" "4 2 3 3 1 1" "6 3 1 2 1 1" "5 1 0 5 0 1"; do
+for cfg in "1 1 0 1 0 0 1" "2 2 0 3 0 0 1" "4 2 3 3 1 0 1" "6 3 1 2 1 0 1" "5 1 0 5 0 0 1" \
+           "1 1 0 1 0 1 1" "2 2 0 3 0 1 1" "4 2 3 3 1 1 1" "6 3 1 2 1 1 1" "5 1 0 5 0 1 1" \
+           "5 2 0 3 0 1 2" "4 2 3 3 1 1 4" "3 1 0 5 0 1 2" "2 3 1 2 1 1 4"; do
   set -- $cfg
-  args="DCACHE=1 DCACHE_SETS=$1 DCACHE_LINE=$2 IMEM_LATENCY=$3 DMEM_LATENCY=$4 ICACHE=$5 DCACHE_WB=$6"
+  args="DCACHE=1 DCACHE_SETS=$1 DCACHE_LINE=$2 IMEM_LATENCY=$3 DMEM_LATENCY=$4 ICACHE=$5 DCACHE_WB=$6 DCACHE_WAYS=$7"
   mode="--dcache"; [ "$6" = 1 ] && mode="--wb"
   echo "== $args =="
   make -s programs $args > /tmp/dc_programs.txt 2>&1

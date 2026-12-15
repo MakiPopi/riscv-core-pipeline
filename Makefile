@@ -41,6 +41,8 @@ DCACHE_SETS ?= 6
 DCACHE_LINE ?= 2
 # data cache write policy: 0 = write-through, no write-allocate; 1 = write-back, write-allocate
 DCACHE_WB   ?= 0
+# associativity of the write-back data cache (1, 2 or 4; DCACHE_SETS is then the log2 of the sets per way)
+DCACHE_WAYS ?= 1
 
 PIPELINED := $(if $(filter pipe,$(CORE)),1,0)
 BP_ENABLE := $(if $(filter none,$(PRED)),0,1)
@@ -54,7 +56,7 @@ SOC_PARAMS := -GPIPELINED=$(PIPELINED) -GBP_ENABLE=$(BP_ENABLE) -GBP_INDEX_BITS=
               -GICACHE_ENABLE=$(ICACHE) -GICACHE_SETS_LOG2=$(ICACHE_SETS) -GICACHE_LINE_LOG2=$(ICACHE_LINE) -GICACHE_WORD_FILL=$(ICACHE_FILL) \
               -GIMEM_BURST=$(IMEM_BURST) \
               -GDCACHE_ENABLE=$(DCACHE) -GDCACHE_SETS_LOG2=$(DCACHE_SETS) -GDCACHE_LINE_LOG2=$(DCACHE_LINE) \
-              -GDCACHE_WRITE_BACK=$(DCACHE_WB)
+              -GDCACHE_WRITE_BACK=$(DCACHE_WB) -GDCACHE_WAYS=$(DCACHE_WAYS)
 
 # ------------------------------------------------------------------ RTL file lists (packages first)
 PKGS     := rtl/alu_pkg.sv rtl/decode_pkg.sv rtl/pipe_pkg.sv
@@ -218,7 +220,7 @@ help:
 > @echo "targets: test lint lint-pipe programs cosim fuzz perf perf-table bp waitcheck additive cachecheck icache-report clean"
 > @echo "         run PROG=<name>, and the unit tests: $(UNIT_TESTS)"
 > @echo "variables (see the top of the Makefile): CORE PRED RAS RAS_DEPTH BTB_BITS MUL_BITS DIV_BITS"
-> @echo "         MEM_LATENCY IMEM_LATENCY DMEM_LATENCY ICACHE ICACHE_SETS ICACHE_LINE ICACHE_FILL DCACHE DCACHE_SETS DCACHE_LINE DCACHE_WB FUZZ_FIRST FUZZ_COUNT FUZZ_ITEMS FUZZ_M"
+> @echo "         MEM_LATENCY IMEM_LATENCY DMEM_LATENCY ICACHE ICACHE_SETS ICACHE_LINE ICACHE_FILL DCACHE DCACHE_SETS DCACHE_LINE DCACHE_WB DCACHE_WAYS FUZZ_FIRST FUZZ_COUNT FUZZ_ITEMS FUZZ_M"
 
 .PHONY: test $(UNIT_TESTS) lint lint-pipe soc run programs cosim fuzz perf perf-table bp waitcheck additive cachecheck icache-report clean help
 
