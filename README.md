@@ -23,7 +23,8 @@ measured with cycle accounting that attributes every lost cycle to a cause.
 - [x] Data cache: write-through, no write-allocate; exact wait identity (`make dcachecheck`)
 - [x] Write-back data cache (write-allocate, per-word dirty bits), compared with write-through, with exact cost identities
 - [x] Data cache size sweeps and a conflict kernel (`bench_conflict`)
-- [ ] Associativity with LRU, a workload with larger code (next)
+- [x] Set-associative write-back data cache (1, 2 and 4 ways, true LRU), tested with a conflict kernel
+- [ ] Final summary, v1.0; a workload with larger code (CoreMark) if time allows (next)
 - [ ] riscv-tests, CoreMark/Dhrystone
 - [ ] CSRs and exceptions
 - [ ] Stretch: superscalar / out-of-order, FPGA synthesis
@@ -78,7 +79,9 @@ Memory latency (extra cycles per access, instruction and data), pipeline IPC:
   A write-back cache removes it: `bench_sort` takes 31,411 cycles, 3 more than with no memory latency at all (write-through
   44,152, no cache 56,866), and `bench_calls` 111,430 against 160,067 and 209,336. Write-back loses when the working set
   exceeds the cache (`bench_sieve`, 512 B: 27,398 cycles against 25,243 with no cache), and a direct-mapped cache fails on two
-  512 B arrays that sit one cache size apart (`bench_conflict`: no gain at 1 KiB, nearly none lost at 2 KiB).
+  512 B arrays that sit one cache size apart (`bench_conflict`: no gain at 1 KiB, nearly none lost at 2 KiB). A 2-way or 4-way
+  cache of 512 B removes that conflict entirely (8,978 cycles, no memory reads), but associativity does not help when the
+  working set exceeds the cache: `bench_sieve` at 512 B is 1.9% slower with two ways.
 - An offline model fed with the programs' branch traces predicted the hardware's redirect counts (the trace-derived
   count equals the hardware's exactly; for bimodal the model's mispredictions plus calls and returns, to within 1 or 2).
   It also predicted that bimodal is slower than no prediction on recursive code (0.796 vs 0.802) while gshare is 5%
@@ -89,13 +92,13 @@ Memory latency (extra cycles per access, instruction and data), pipeline IPC:
 Details, caveats and the guesses that turned out wrong: `docs/design-notes.md`.
 
 ## Verification
-- **Unit testbenches** for every module (about 103 million checks): hand-derived directed cases plus random cases
+- **Unit testbenches** for every module (about 122 million checks): hand-derived directed cases plus random cases
   against an independent C++ model (`make test`).
 - **Spike co-simulation:** every retired instruction (PC, word, register and memory effects) of the 12 programs,
   230,706 instructions, is identical to Spike (`make cosim`).
 - **Fuzzing:** seeded random programs compared with Spike, with and without M instructions; 411,006 and 411,536
   instructions identical in the 500-program runs (`make fuzz`, `make fuzz FUZZ_M=m`).
-- **Mutation checks:** 48 faults planted in the RTL, among them a wrong shift, a signed/unsigned compare, a hazard check
+- **Mutation checks:** 53 distinct faults planted (61 counting the eight write-back faults re-run on the associative module) in the RTL, among them a wrong shift, a signed/unsigned compare, a hazard check
   missing a source register, an unrestored predictor history, a BTB hit that ignores its tag, a broken return-stack
   repair and a multiplier held wrongly, were each caught by the intended test (table in the design notes).
 
@@ -132,6 +135,7 @@ Verilator 5.x, a C++ compiler, Python 3, the RISC-V binutils and gcc (on Ubuntu:
     make dcachecheck     # programs, Spike, fuzzers and the exact wait identity with the data cache in ten configurations (both write policies)
     python3 scripts/dcache_report.py 3 6 2   # what the data cache saves, with exact checks (slow)
     python3 scripts/dcache_sweep.py 3 bench_mix_m bench_conflict   # data cache size sweep (slow)
+    # SWEEP_WAYS=2 sweeps the associativity of the write-back cache
     make help            # targets and variables
     make run PROG=test_alu                     # one program with a full trace
     make run PROG=first_loop ARGS=+expect=15   # check an exit code
@@ -140,5 +144,6 @@ Variables, usable with any of the above: `CORE=single|pipe`, `PRED=gshare|bimoda
 `RAS_DEPTH=<log2 entries>`, `BTB_BITS=<log2 entries>`, `MUL_BITS=<n> DIV_BITS=<n>` (result bits per cycle),
 `MEM_LATENCY=<n>` (or `IMEM_LATENCY` and `DMEM_LATENCY` separately), `ICACHE=1` with `ICACHE_SETS` and `ICACHE_LINE`
 (log2 of the sets and of the words per line), `ICACHE_FILL=1` for the word-granular fill, `IMEM_BURST=<n>` for the
-burst latency of the memory's instruction port, `DCACHE=1` with `DCACHE_SETS` and `DCACHE_LINE` for the data cache (`DCACHE_WB=1` for write-back).
+burst latency of the memory's instruction port, `DCACHE=1` with `DCACHE_SETS` and `DCACHE_LINE` for the data cache (`DCACHE_WB=1` for write-back, `DCACHE_WAYS=2|4` for
+associativity).
 A program ends by storing its exit code to 0x20000000 (Spike has a built-in device at 0x10000000); 0 means pass.
