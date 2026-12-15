@@ -363,18 +363,27 @@ static void directed_ways() {
 static void test_random(std::mt19937& rng) {
   reset();
   static const uint32_t partial[9] = {1, 2, 4, 8, 3, 12, 5, 10, 6};
-  uint32_t pool[12];
+  uint32_t pool[32];
+  int npool = 12;
   bool active = false;
   uint32_t a = BASE, be = 0, wd = 0;
   for (int n = 0; n < 150000; n++) {
     if (n % 20000 == 0) {                              // new address pools: a small window, conflicts, outside memory
-      for (int i = 0; i < 6; i++)  pool[i] = BASE + rng() % 24;
-      for (int i = 6; i < 11; i++) pool[i] = BASE + ((rng() % 5) << (S + W)) + ((rng() % 2) << W) + rng() % NW;
-      pool[11] = BASE + MEMW + rng() % 8;
+      if (NWAY == 1) {                                 // unchanged, so the direct-mapped counts stay the same
+        for (int i = 0; i < 6; i++)  pool[i] = BASE + rng() % 24;
+        for (int i = 6; i < 11; i++) pool[i] = BASE + ((rng() % 5) << (S + W)) + ((rng() % 2) << W) + rng() % NW;
+        pool[11] = BASE + MEMW + rng() % 8;
+      } else {                                         // more lines than ways in a set, or nothing is ever replaced
+        npool = 6 + (4 + 3 * NWAY) + 1;
+        for (int i = 0; i < 6; i++) pool[i] = BASE + rng() % 24;
+        for (int i = 6; i < npool - 1; i++)
+          pool[i] = BASE + ((rng() % (2 * NWAY + 2)) << (S + W)) + ((rng() % 2) << W) + rng() % NW;
+        pool[npool - 1] = BASE + MEMW + rng() % 8;
+      }
     }
     if (!active && rng() % 3 != 0) {
       active = true;
-      a = pool[rng() % 12];
+      a = pool[rng() % npool];
       const unsigned r = rng() % 4;
       be = (r < 2) ? 0 : (r == 2 ? 0xF : partial[rng() % 9]);
       wd = rng();
