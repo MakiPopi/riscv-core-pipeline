@@ -4,7 +4,7 @@ State of the project: an RV32IM core in two versions (a single-cycle baseline, a
 prediction, a return-address stack and an iterative multiply/divide unit), checked against Spike with directed programs
 and a fuzzer, with cycle accounting and measurements on five benchmark kernels. Memory latency is configurable (instruction and data separately), with a direct-mapped instruction cache; the data cache
 is next. Tags: v0.1 single-cycle, v0.2 pipeline, v0.3 predictor, v0.4 return stack, v0.5 M extension, v0.6 memory
-latency, v0.7 instruction cache, v0.8 word-granular fill, v0.9 burst-mode memory, v0.10 line-size sweep, v0.11 data cache, v0.12 write-back data cache, v0.13 data cache sweeps.
+latency, v0.7 instruction cache, v0.8 word-granular fill, v0.9 burst-mode memory, v0.10 line-size sweep, v0.11 data cache, v0.12 write-back data cache, v0.13 data cache sweeps, v0.14 associativity.
 
 ## 1. Architecture
 
@@ -87,7 +87,8 @@ the all-zeros value. Traps travel with the instruction and are reported in WB.
   nothing special. Only addresses inside the memory are cached: the memory ignores stores outside it, so a cached copy
   updated by such a store would disagree with it. `perf_dmiss` counts load misses (`dcache: misses=N` in the PERF line).
   The single-cycle core never uses the cache.
-- Write-back data cache (`dcache_wb.sv`, `DCACHE_WB=1`): direct-mapped, write-allocate, one valid and one dirty bit per word,
+- Write-back data cache (`dcache_wb.sv`, `DCACHE_WB=1`): `DCACHE_WAYS` ways (1, 2 or 4; default direct-mapped), write-allocate,
+  one valid and one dirty bit per word,
   one tag per set. The only state is in the arrays, so an abandoned request leaves a consistent cache. A hit (load or store)
   is ready at once, and a store hit sets the dirty bit. A request that finds another line in its set with dirty words first
   writes them back, one word per memory write, lowest index first (each completed write clears its dirty bit). Then a
@@ -96,6 +97,12 @@ the all-zeros value. Traps travel with the instruction and are reported in WB.
   the memory go straight to it. Dirty words stay in the cache at the end of a run, so the memory differs from that of a
   write-through run; the trace and Spike compare retired values and are unaffected. `perf_dmiss` counts memory reads
   started and `perf_dwb` dirty words written back (`dcache: misses=N writebacks=M`).
+- Associativity (`DCACHE_WAYS` = 2 or 4): per-way tags, valid and dirty bits and a true LRU rank per way and set (0 = most
+  recently used); a hit, an allocation or a completed fetch makes its way rank 0 and ages the ways that were more recent. A
+  line that is in no way takes over a victim: the lowest-numbered way with no valid word if there is one, else the least
+  recently used; its dirty words are written back first, as in the direct-mapped cache. `DCACHE_SETS` is then the log2 of the
+  sets per way, so the size in bytes is ways x sets x line x 4. The cost identities do not change. `WAYS = 1` reproduces the
+  direct-mapped cache exactly (the four direct-mapped unit-test counts are unchanged).
 
 **Configuration (Makefile variables)**
 
@@ -111,11 +118,12 @@ the all-zeros value. Traps travel with the instruction and are reported in WB.
 | `IMEM_BURST` | `IMEM_LATENCY` | extra cycles of an instruction fetch that continues a burst (at most `IMEM_LATENCY`); only the whole-line cache asks for bursts |
 | `DCACHE`, `DCACHE_SETS`, `DCACHE_LINE` | `0`, `6`, `2` | data cache on/off (write-through, no write-allocate), log2 of the sets, log2 of the words per line |
 | `DCACHE_WB` | `0` | data cache write policy: 0 = write-through, no write-allocate; 1 = write-back, write-allocate |
+| `DCACHE_WAYS` | `1` | associativity of the write-back data cache (1, 2 or 4); `DCACHE_SETS` is then the log2 of the sets per way |
 | `MUL_BITS`, `DIV_BITS` | `4`, `2` | result bits per cycle; must divide 32 |
 
 ## 2. Verification
 
-- **Unit testbenches** for every module (`make test`, about 103 million checks): hand-derived directed cases plus random
+- **Unit testbenches** for every module (`make test`, about 122 million checks): hand-derived directed cases plus random
   cases against an independent C++ model; the decoder is also swept over every opcode/funct3/funct7 combination.
 - **Programs** (`make programs`): 12 self-checking programs, whose exit code names the first failing check.
 - **Spike co-simulation** (`make cosim`): every retired instruction (PC, word, register and memory effects) of the 12
@@ -131,13 +139,19 @@ the all-zeros value. Traps travel with the instruction and are reported in WB.
   (tiny to 4 KiB, latencies 0 to 3); the results must not change and the fuzz totals must equal those without a cache.
   `make icache-report` checks the cost of the fills against their formula, which no functional test can.
 - **Data cache:** `make dcachecheck` runs all programs, Spike, both fuzzers and the exact identity data-wait = latency x
-  (stores + load misses) in ten configurations (both write policies, with and without the instruction cache, data latencies 1 to 5), and
+  (stores + load misses) in fourteen configurations (both write policies, 1, 2 and 4 ways, with and without the instruction cache, data latencies 1 to
+  5), and
   `make additive DCACHE=1` checks that, with instruction fetch at 0, a data latency L adds exactly L cycles per store and
   load miss (36 rows).
 - **Write-back cache:** besides a cycle-by-cycle model, its unit test checks that every load returns the last value stored (a
   reference memory independent of the cache) and that for every touched address the cache or the memory holds that value, a
   clean cached word equals the memory and dirty implies valid. `make waitcheck DCACHE=1 DCACHE_WB=1` checks the identity
   data-wait = (L + 1) x write-backs + L x reads + L x accesses outside the memory.
+- **Associativity:** `make dcache_ways` runs four 2-way and 4-way configurations with a model that implements LRU. Besides
+  the checks of the direct-mapped test it verifies that the LRU ranks of every set are a permutation, that no line is in two
+  ways, and directed sequences: free ways are filled first, a hit makes a line the most recently used, and a dirty LRU line
+  is written back when it is replaced. The random address pool grows with the ways (more lines per set than ways), or the
+  cache never replaces anything.
 - **External checks:** the decoder's opcode/funct tables against the Cornell CS 3410 reference; the hand-assembled
   `first_loop.mem` and the M encodings against the assembler. The other hand-written words in `decoder_tb.cpp` were not
   individually cross-checked (programs and Spike cover them indirectly).
@@ -193,6 +207,12 @@ the all-zeros value. Traps travel with the instruction and are reported in WB.
 | write-back: the write goes to the new line's address | dcache_wb unit test | `mem_addr` and `rdata is the last value stored` (an update is lost) |
 | write-back: the memory's range is ignored | dcache_wb unit test | `miss_start` (got 1, expected 0) |
 | write-back: a takeover keeps the old valid bits | dcache_wb unit test | `mem_req` and `miss_start`: a stale word hits and the read never starts |
+| associative: the LRU order is never updated | dcache_ways unit test | `mem_req` (got 1, expected 0) in the first 2-way configuration; the direct-mapped tests pass |
+| associative: the victim is the most recently used way | dcache_ways unit test | `mem_req` and `miss_start` (got 1, expected 0), first 2-way configuration |
+| associative: an empty way is not preferred as the victim | dcache_ways unit test | `mem_addr` and `mem_be`: a valid dirty line is evicted although a way is empty |
+| associative: the ranks age the wrong ways | dcache_ways unit test | `mem_req` and `miss_start` (got 1, expected 0) |
+| associative: a hit is served from the victim's way | dcache_ways unit test | `mem_req` (got 1, expected 0) |
+| the eight write-back faults above, re-applied to the associative module | dcache_wb unit test (1-way part) | all caught as before; the lint rejected the first versions of "write-back to the new line's address" and "hit served from the victim's way" (`sel_tag` and `hit_way` unused), variants that keep them in use were caught |
 
 ## 3. Cycle accounting and workloads
 
@@ -620,6 +640,36 @@ times, 8,863 instructions, 2,048 loads and 129 stores, a 512 B footprint; latenc
   loses 2% (+6,659: 128 write-backs, 64 when B's initialisation evicts A and 64 when the first pass evicts B's dirty lines). At
   2 KiB the arrays map to different sets and the data wait nearly vanishes (+3 for write-back).
 
+### 4.14 Associativity (write-back data cache)
+`SWEEP_WAYS=<n> python3 scripts/dcache_sweep.py 3 <programs>`: data latency 3, instruction latency 0, 4-word lines; sizes are in
+bytes, so the sets per way shrink as the ways grow. Cycles (memory reads started / dirty words written back):
+
+| bench_conflict (no cache 15,506) | 1-way | 2-way | 4-way |
+|---|---|---|---|
+| 512 B and 1 KiB | 15,634 (2,048 / 128) | 8,978 (0 / 0) | 8,978 (0 / 0) |
+| 2 KiB and up | 8,978 (0 / 0) | 8,978 (0 / 0) | 8,978 (0 / 0) |
+
+| bench_mix_m (no cache 138,490) | 1-way | 2-way | 4-way |
+|---|---|---|---|
+| 512 B | 133,033 (1,637 / 432) | 132,682 (1,520 / 432) | 134,032 (1,970 / 432) |
+| 1 KiB | 129,099 (467 / 326) | 129,234 (448 / 374) | 128,806 (340 / 348) |
+| 2 KiB and up | 126,394 (0 / 0) | 126,394 (0 / 0) | 126,394 (0 / 0) |
+
+| bench_sieve (no cache 25,243) | 1-way | 2-way |
+|---|---|---|
+| 512 B | 27,398 (1,719 / 1,465) | 27,928 (1,793 / 1,542) |
+| 1 KiB and up | 17,131 (250 / 0) | 17,131 (250 / 0) |
+
+- The conflict kernel confirms the prediction exactly: a 512 B 2-way or 4-way cache gives what the direct-mapped cache needed 2 KiB
+  for (8,978 cycles, no reads, no write-backs), a factor of four in capacity.
+- Associativity does not help when the working set exceeds the cache, and can hurt: `bench_mix_m` moves between -0.26% and
+  +0.75% against direct mapping at 512 B and between +0.10% and -0.23% at 1 KiB, not monotonically with the ways, and
+  `bench_sieve` at 512 B is 1.9% slower with two ways. My guess, unverified: LRU evicts exactly the line a loop needs next when
+  it sweeps an array a little larger than the cache, and direct mapping by luck keeps part of it. I did not predict these
+  numbers (I said I could not).
+- The cost identities hold in all rows checked (for example `bench_mix_m`, 4-way, 512 B: 134,032 - 126,391 = 7,641 =
+  4 x 432 + 3 x 1,970 + 3). All other predictions held: `bench_sieve` and `bench_mix_m` are unchanged from 1 KiB and 2 KiB up.
+
 ## 5. Mistakes and lessons
 - The `BYPASS` loop in the single-cycle core was found while designing it, not by a test.
 - Forwarding a load took its address: the directed programs passed, the fuzzer failed 199 of 200 seeds.
@@ -689,11 +739,19 @@ times, 8,863 instructions, 2,048 loads and 129 stores, a 512 B footprint; latenc
 - I had not predicted that write-back with write-allocate loses to no cache when the working set exceeds the cache
   (`bench_sieve`, 512 B).
 
+- The random test of the associative cache did not scale with the ways: with four ways and four sets the stimulus never
+  exceeded the capacity, and only the coverage checks failed (all 4,975,004 real checks passed). The pool of conflicting lines now
+  grows with the ways; the direct-mapped counts are unchanged.
+- Two of the first thirteen associative mutations were rejected by the lint (`sel_tag` and `hit_way` left unused), the third time
+  a mutation design failed that way; variants that keep the signal in use were caught.
+- I counted 61 planted faults before checking: 53 are distinct (the eight write-back faults were re-run on the rewritten module).
+
 ## 6. Open items
-- Data cache: associativity with LRU (`bench_conflict` is the test; next); a whole-line fill with a burst-capable data port
-  (both data caches fetch one word at a time).
-- Caches: associativity and replacement; the unexplained parts of 4.10 (the model error that grows with line size, the
-  `test_branch` zigzag at B = 1); a larger workload (CoreMark).
+- Data cache: a whole-line fill with a burst-capable data port (both data caches fetch one word at a time); associativity for
+  the write-through cache and the instruction cache; replacement policies other than LRU (LRU is the worst case for a loop a
+  little larger than the cache, `bench_sieve` at 512 B).
+- Caches: the unexplained parts of 4.10 (the model error that grows with line size, the `test_branch` zigzag at B = 1); a
+  larger workload (CoreMark).
 - riscv-tests and CoreMark/Dhrystone; a larger workload for predictor and cache capacity questions.
 - CSRs and real exceptions (misaligned accesses and ecall/ebreak currently stop the core); fence is a no-op.
 - Unconfirmed explanations above (gshare vs model, return-stack depth, the 109 unattributed redirects, the gshare
