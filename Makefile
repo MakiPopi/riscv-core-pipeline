@@ -65,7 +65,7 @@ PIPE_RTL := $(PKGS) $(DATAPATH) $(PREDICT) rtl/muldiv.sv rtl/core_pipe.sv
 SOC_RTL  := $(PKGS) $(DATAPATH) $(PREDICT) rtl/muldiv.sv rtl/core.sv rtl/core_pipe.sv rtl/icache.sv rtl/dcache.sv rtl/dcache_wb.sv rtl/mem.sv rtl/soc_top.sv
 
 # ------------------------------------------------------------------ unit tests (scripts/unit.sh)
-UNIT_TESTS := alu regfile decoder branch_cmp lsu mem bpred btb ras muldiv memlat icache membrst dcache dcache_wb
+UNIT_TESTS := alu regfile decoder branch_cmp lsu mem bpred btb ras muldiv memlat icache membrst dcache dcache_wb dcache_ways
 
 test: $(UNIT_TESTS)
 
@@ -254,3 +254,7 @@ dcachecheck:
 dcache_wb:
 > @for c in "SETS_LOG2=1 LINE_LOG2=1" "SETS_LOG2=2 LINE_LOG2=2" "SETS_LOG2=4 LINE_LOG2=2" "SETS_LOG2=3 LINE_LOG2=3"; do \
 >   $(UNIT) dcache_wb dcache_wb tb/dcache_wb_tb.cpp rtl/dcache_wb.sv $$c || exit 1; done
+
+dcache_ways:
+> @for c in "SETS_LOG2=1 LINE_LOG2=1 WAYS=2" "SETS_LOG2=2 LINE_LOG2=2 WAYS=2" "SETS_LOG2=1 LINE_LOG2=2 WAYS=4" "SETS_LOG2=2 LINE_LOG2=1 WAYS=4"; do \
+>   $(UNIT) dcache_ways dcache_wb tb/dcache_wb_tb.cpp rtl/dcache_wb.sv $$c || exit 1; done
