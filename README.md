@@ -22,7 +22,8 @@ measured with cycle accounting that attributes every lost cycle to a cause.
 - [x] Line-size optimum: it shrinks as the burst latency approaches the access latency
 - [x] Data cache: write-through, no write-allocate; exact wait identity (`make dcachecheck`)
 - [x] Write-back data cache (write-allocate, per-word dirty bits), compared with write-through, with exact cost identities
-- [ ] Cache size and associativity sweeps, a workload with larger code (next)
+- [x] Data cache size sweeps and a conflict kernel (`bench_conflict`)
+- [ ] Associativity with LRU, a workload with larger code (next)
 - [ ] riscv-tests, CoreMark/Dhrystone
 - [ ] CSRs and exceptions
 - [ ] Stretch: superscalar / out-of-order, FPGA synthesis
@@ -75,7 +76,9 @@ Memory latency (extra cycles per access, instruction and data), pipeline IPC:
   a line fill than without a cache. A write-through data cache (1 KiB, data latency 3) hits 97% to 99% of the loads of
   `bench_sort` and `bench_calls` and removes half of their data wait; the other half is stores, which write-through cannot hide.
   A write-back cache removes it: `bench_sort` takes 31,411 cycles, 3 more than with no memory latency at all (write-through
-  44,152, no cache 56,866), and `bench_calls` 111,430 against 160,067 and 209,336.
+  44,152, no cache 56,866), and `bench_calls` 111,430 against 160,067 and 209,336. Write-back loses when the working set
+  exceeds the cache (`bench_sieve`, 512 B: 27,398 cycles against 25,243 with no cache), and a direct-mapped cache fails on two
+  512 B arrays that sit one cache size apart (`bench_conflict`: no gain at 1 KiB, nearly none lost at 2 KiB).
 - An offline model fed with the programs' branch traces predicted the hardware's redirect counts (the trace-derived
   count equals the hardware's exactly; for bimodal the model's mispredictions plus calls and returns, to within 1 or 2).
   It also predicted that bimodal is slower than no prediction on recursive code (0.796 vs 0.802) while gshare is 5%
@@ -103,7 +106,7 @@ Details, caveats and the guesses that turned out wrong: `docs/design-notes.md`.
     sw/        test programs and benchmark kernels, startup code, linker script
     scripts/   bin2mem.py, cosim.py, fuzz.py, gen_random.py, gen_muldiv_test.py, bp_sim.py, perf_table.py,
                unit.sh, check_wait.py, check_additive.py, cachecheck.sh, icache_report.py, icache_sweep.py,
-               gen_bigloop.py, dcachecheck.sh, dcache_report.py, mutate.py
+               gen_bigloop.py, dcachecheck.sh, dcache_report.py, mutate.py, dcache_sweep.py, gen_conflict.py
     docs/      design notes
 
 ## Requirements
@@ -128,6 +131,7 @@ Verilator 5.x, a C++ compiler, Python 3, the RISC-V binutils and gcc (on Ubuntu:
     # SWEEP_SIZES, SWEEP_LINES, IMEM_BURST and ICACHE_FILL select what is swept
     make dcachecheck     # programs, Spike, fuzzers and the exact wait identity with the data cache in ten configurations (both write policies)
     python3 scripts/dcache_report.py 3 6 2   # what the data cache saves, with exact checks (slow)
+    python3 scripts/dcache_sweep.py 3 bench_mix_m bench_conflict   # data cache size sweep (slow)
     make help            # targets and variables
     make run PROG=test_alu                     # one program with a full trace
     make run PROG=first_loop ARGS=+expect=15   # check an exit code

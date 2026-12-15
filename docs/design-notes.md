@@ -4,7 +4,7 @@ State of the project: an RV32IM core in two versions (a single-cycle baseline, a
 prediction, a return-address stack and an iterative multiply/divide unit), checked against Spike with directed programs
 and a fuzzer, with cycle accounting and measurements on five benchmark kernels. Memory latency is configurable (instruction and data separately), with a direct-mapped instruction cache; the data cache
 is next. Tags: v0.1 single-cycle, v0.2 pipeline, v0.3 predictor, v0.4 return stack, v0.5 M extension, v0.6 memory
-latency, v0.7 instruction cache, v0.8 word-granular fill, v0.9 burst-mode memory, v0.10 line-size sweep, v0.11 data cache, v0.12 write-back data cache.
+latency, v0.7 instruction cache, v0.8 word-granular fill, v0.9 burst-mode memory, v0.10 line-size sweep, v0.11 data cache, v0.12 write-back data cache, v0.13 data cache sweeps.
 
 ## 1. Architecture
 
@@ -580,6 +580,46 @@ store and take 34 / 243 / 351 / 155 / 19,795 / 14,669 cycles in all three config
   `bench_sieve` 16,400 to 17,600 (17,131), `bench_mix_m` 126,391 to 129,511 (129,099); savings of about 29% and 30% over
   write-through (28.9% and 30.4%).
 
+### 4.13 Data cache size sweep and the conflict kernel
+`python3 scripts/dcache_sweep.py 3 <programs>` (data latency 3, instruction latency 0, 4-word lines): cycles (memory reads started
+/ dirty words written back). Sizes of 2 KiB to 8 KiB are identical, so only the distinct columns are shown.
+
+| bench_mix_m (no cache 138,490) | 512 B | 1 KiB | 2 KiB and up |
+|---|---|---|---|
+| write-through | 132,676 (1,662) | 129,511 (607) | 128,986 (432) |
+| write-back | 133,033 (1,637 / 432) | 129,099 (467 / 326) | 126,394 (0 / 0) |
+
+| bench_sieve (no cache 25,243) | 512 B | 1 KiB and up |
+|---|---|---|
+| write-through | 22,999 (250) | 22,999 (250) |
+| write-back | 27,398 (1,719 / 1,465) | 17,131 (250 / 0) |
+
+| bench_sort (no cache 56,866) | 512 B | 1 KiB and up |
+|---|---|---|
+| write-through | 44,176 (136) | 44,152 (128) |
+| write-back | 31,479 (12 / 8) | 31,411 (0 / 0) |
+
+`bench_conflict` (`scripts/gen_conflict.py`, not in `PROGRAMS`): two arrays of 64 words, 1,024 bytes apart, read alternately 16
+times, 8,863 instructions, 2,048 loads and 129 stores, a 512 B footprint; latency 0: 8,975 cycles.
+
+| bench_conflict (no cache 15,506) | 512 B and 1 KiB | 2 KiB and up |
+|---|---|---|
+| write-through | 15,506 (2,048) | 9,746 (128) |
+| write-back | 15,634 (2,048 / 128) | 8,978 (0 / 0) |
+
+- Exact identities hold in all 14 distinct rows of the first three tables and all rows of the last (write-through:
+  cycles - cycles(latency 0) = L x (stores + reads); write-back: (L + 1) x write-backs + L x reads + L x unmapped accesses).
+- `bench_mix_m`: from 2 KiB the write-back data wait is only the exit store (126,394), so its loss at 1 KiB is capacity
+  (1,728 B of arrays in 1,024 B). Predicted exactly: 126,394 and 128,986 from 4 KiB.
+- Write-allocate can lose: `bench_sieve` at 512 B takes 27,398 cycles with write-back, against 22,999 with write-through and
+  25,243 with no cache. A partial store that misses costs a fetch and later a write-back (two accesses instead of one). Write-back
+  wins when the working set fits (`bench_sort` at 512 B still gains 28.7% over write-through) and loses when it does not
+  (`bench_mix_m` at 512 B: +0.3%).
+- `bench_conflict`, predicted exactly from the access counts: with the arrays one cache size apart, every load misses in a
+  1 KiB direct-mapped cache although the data fit twice over: write-through gains nothing (+6,531 equals no cache) and write-back
+  loses 2% (+6,659: 128 write-backs, 64 when B's initialisation evicts A and 64 when the first pass evicts B's dirty lines). At
+  2 KiB the arrays map to different sets and the data wait nearly vanishes (+3 for write-back).
+
 ## 5. Mistakes and lessons
 - The `BYPASS` loop in the single-cycle core was found while designing it, not by a test.
 - Forwarding a load took its address: the directed programs passed, the fuzzer failed 199 of 200 seeds.
@@ -645,10 +685,13 @@ store and take 34 / 243 / 351 / 155 / 19,795 / 14,669 cycles in all three config
 - The independent properties of the write-back test (the last value stored, coherence) caught a write-back to the wrong address
   directly (`rdata is the last value stored`); a model compared only cycle by cycle would see it only through `mem_addr`.
 
+- I guessed that `bench_mix_m` would keep a small conflict at 2 KiB (about 126,700); it has none (126,394).
+- I had not predicted that write-back with write-allocate loses to no cache when the working set exceeds the cache
+  (`bench_sieve`, 512 B).
+
 ## 6. Open items
-- Data cache: a whole-line fill with a burst-capable data port (both data caches fetch one word at a time); size and
-  associativity: `bench_mix_m` is the one program where write-back does not help (-0.3%), because its 1,728 bytes of
-  arrays exceed the 1 KiB cache.
+- Data cache: associativity with LRU (`bench_conflict` is the test; next); a whole-line fill with a burst-capable data port
+  (both data caches fetch one word at a time).
 - Caches: associativity and replacement; the unexplained parts of 4.10 (the model error that grows with line size, the
   `test_branch` zigzag at B = 1); a larger workload (CoreMark).
 - riscv-tests and CoreMark/Dhrystone; a larger workload for predictor and cache capacity questions.
