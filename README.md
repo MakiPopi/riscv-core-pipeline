@@ -1,5 +1,7 @@
 # riscv-core-pipeline
 
+Start with [docs/summary.md](docs/summary.md) (one page); the details are in [docs/design-notes.md](docs/design-notes.md).
+
 An RV32IM in-order core in SystemVerilog, built as a platform for microarchitecture exploration. It comes in two
 versions, a single-cycle baseline and a 5-stage pipeline with a branch target buffer, bimodal/gshare prediction, a
 return-address stack and an iterative multiply/divide unit, and with a verification setup that every change has to
@@ -24,7 +26,8 @@ measured with cycle accounting that attributes every lost cycle to a cause.
 - [x] Write-back data cache (write-allocate, per-word dirty bits), compared with write-through, with exact cost identities
 - [x] Data cache size sweeps and a conflict kernel (`bench_conflict`)
 - [x] Set-associative write-back data cache (1, 2 and 4 ways, true LRU), tested with a conflict kernel
-- [ ] Final summary, v1.0; a workload with larger code (CoreMark) if time allows (next)
+- [x] Final summary (`docs/summary.md`) and a one-command regression (`make regress`)
+- [ ] If continued: CSRs and exceptions with the riscv-tests suite, CoreMark, FPGA synthesis for area and Fmax
 - [ ] riscv-tests, CoreMark/Dhrystone
 - [ ] CSRs and exceptions
 - [ ] Stretch: superscalar / out-of-order, FPGA synthesis
@@ -136,6 +139,7 @@ Verilator 5.x, a C++ compiler, Python 3, the RISC-V binutils and gcc (on Ubuntu:
     python3 scripts/dcache_report.py 3 6 2   # what the data cache saves, with exact checks (slow)
     python3 scripts/dcache_sweep.py 3 bench_mix_m bench_conflict   # data cache size sweep (slow)
     # SWEEP_WAYS=2 sweeps the associativity of the write-back cache
+    make regress         # the whole regression with the expected numbers (quick); regress-full adds the cache sweeps (slow)
     make help            # targets and variables
     make run PROG=test_alu                     # one program with a full trace
     make run PROG=first_loop ARGS=+expect=15   # check an exit code
