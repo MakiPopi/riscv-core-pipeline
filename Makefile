@@ -3,6 +3,7 @@
 #   make perf PRED=bimodal MEM_LATENCY=3
 .RECIPEPREFIX := >
 .DEFAULT_GOAL := test
+MAKEFLAGS += --no-print-directory
 
 BUILD     := build
 VERILATOR := verilator
