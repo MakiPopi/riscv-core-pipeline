@@ -44,8 +44,9 @@ Cycles are measured on the programs in `sw/`; a latency is extra cycles per memo
    (write-through), 31,411 (write-back, 3 cycles above a memory without latency); `bench_calls` 209,336, 160,067 and 111,430.
    Write-back with allocate can lose when the working set exceeds the cache: `bench_sieve` at 512 B takes 27,398 cycles against
    25,243 with no cache.
-6. **Conflicts and associativity.** Two 512 B arrays one cache size apart give a 1 KiB direct-mapped cache no gain at all
-   (`bench_conflict`: 15,506 cycles, the no-cache figure); a 2-way cache of the same 512 B needs 8,978, with no memory reads. Associativity does not help
+6. **Conflicts and associativity.** Two 256 B arrays (512 B in all) one cache size apart give a 1 KiB direct-mapped cache no benefit
+   (`bench_conflict`: 15,634 cycles with write-back, 15,506 with write-through, the no-cache figure); a 2-way write-back cache
+   of only 512 B needs 8,978, with no memory reads. Associativity does not help
    once the working set exceeds the cache: `bench_sieve` at 512 B is 1.9% slower with two ways.
 7. **Cost models.** The fill-cost model (cycles = latency-0 cycles + missing words x fill / line words) predicts the
    loop kernel within 0.2% when the cache holds the loop and within 1.7% when it does not (the error grows with line size, unexplained).

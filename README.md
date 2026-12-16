@@ -82,7 +82,8 @@ Memory latency (extra cycles per access, instruction and data), pipeline IPC:
   A write-back cache removes it: `bench_sort` takes 31,411 cycles, 3 more than with no memory latency at all (write-through
   44,152, no cache 56,866), and `bench_calls` 111,430 against 160,067 and 209,336. Write-back loses when the working set
   exceeds the cache (`bench_sieve`, 512 B: 27,398 cycles against 25,243 with no cache), and a direct-mapped cache fails on two
-  512 B arrays that sit one cache size apart (`bench_conflict`: no gain at 1 KiB, nearly none lost at 2 KiB). A 2-way or 4-way
+  arrays of 256 B (512 B in all) that sit one cache size apart (`bench_conflict`, write-through: no gain at 1 KiB, nearly none
+  lost at 2 KiB). A 2-way or 4-way
   cache of 512 B removes that conflict entirely (8,978 cycles, no memory reads), but associativity does not help when the
   working set exceeds the cache: `bench_sieve` at 512 B is 1.9% slower with two ways.
 - An offline model fed with the programs' branch traces predicted the hardware's redirect counts (the trace-derived
