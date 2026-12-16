@@ -217,7 +217,7 @@ clean:
 > rm -rf $(BUILD)
 
 help:
-> @echo "targets: test lint lint-pipe programs cosim fuzz perf perf-table bp waitcheck additive cachecheck icache-report clean"
+> @echo "targets: test lint lint-pipe programs cosim fuzz perf perf-table bp waitcheck additive cachecheck icache-report regress regress-full clean"
 > @echo "         run PROG=<name>, and the unit tests: $(UNIT_TESTS)"
 > @echo "variables (see the top of the Makefile): CORE PRED RAS RAS_DEPTH BTB_BITS MUL_BITS DIV_BITS"
 > @echo "         MEM_LATENCY IMEM_LATENCY DMEM_LATENCY ICACHE ICACHE_SETS ICACHE_LINE ICACHE_FILL DCACHE DCACHE_SETS DCACHE_LINE DCACHE_WB DCACHE_WAYS FUZZ_FIRST FUZZ_COUNT FUZZ_ITEMS FUZZ_M"
@@ -260,3 +260,10 @@ dcache_wb:
 dcache_ways:
 > @for c in "SETS_LOG2=1 LINE_LOG2=1 WAYS=2" "SETS_LOG2=2 LINE_LOG2=2 WAYS=2" "SETS_LOG2=1 LINE_LOG2=2 WAYS=4" "SETS_LOG2=2 LINE_LOG2=1 WAYS=4"; do \
 >   $(UNIT) dcache_ways dcache_wb tb/dcache_wb_tb.cpp rtl/dcache_wb.sv $$c || exit 1; done
+
+# the whole regression with the expected numbers of the release: quick, or full (also the cache sweeps; slow)
+.PHONY: regress regress-full
+regress:
+> scripts/regress.sh quick
+regress-full:
+> scripts/regress.sh full
