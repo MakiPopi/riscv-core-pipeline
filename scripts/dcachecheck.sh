@@ -15,8 +15,8 @@ for cfg in "1 1 0 1 0 0 1" "2 2 0 3 0 0 1" "4 2 3 3 1 0 1" "6 3 1 2 1 0 1" "5 1 
   echo "== $args =="
   make -s programs $args > /tmp/dc_programs.txt 2>&1
   make -s cosim $args > /tmp/dc_cosim.txt 2>&1
-  f1=$(make fuzz $args FUZZ_COUNT=100 2>&1 | tail -1)
-  f2=$(make fuzz $args FUZZ_COUNT=100 FUZZ_M=m 2>&1 | tail -1)
+  f1=$(make fuzz $args FUZZ_COUNT=100 2>&1 | grep '^FUZZ' | tail -1)
+  f2=$(make fuzz $args FUZZ_COUNT=100 FUZZ_M=m 2>&1 | grep '^FUZZ' | tail -1)
   w=$(python3 scripts/check_wait.py "$4" $mode $PROGS 2>&1)       # the last build had this configuration
   p=$(grep -c '^PASS' /tmp/dc_programs.txt)
   c=$(grep -c '^COSIM PASS' /tmp/dc_cosim.txt)

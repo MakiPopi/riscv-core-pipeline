@@ -22,8 +22,8 @@ make -s lint-pipe > /dev/null 2>&1; check "lint (pipeline)" $? 0
 check "unit-test checks"            "$(make test 2>&1 | awk '/PASSED/ {s += $2} END {print s+0}')" 122335039
 check "programs passing"            "$(make programs 2>&1 | grep -c '^PASS')" 12
 check "co-simulation vs Spike"      "$(make cosim 2>&1 | grep -c '^COSIM PASS')" 12
-check "fuzz instructions (200)"     "$(make fuzz 2>&1 | tail -1 | sed -n 's/.*programs, \([0-9]*\) instructions.*/\1/p')" 90843
-check "fuzz+M instructions (200)"   "$(make fuzz FUZZ_M=m 2>&1 | tail -1 | sed -n 's/.*programs, \([0-9]*\) instructions.*/\1/p')" 90805
+check "fuzz instructions (200)"     "$(make fuzz 2>&1 | grep '^FUZZ' | tail -1 | sed -n 's/.*programs, \([0-9]*\) instructions.*/\1/p')" 90843
+check "fuzz+M instructions (200)"   "$(make fuzz FUZZ_M=m 2>&1 | grep '^FUZZ' | tail -1 | sed -n 's/.*programs, \([0-9]*\) instructions.*/\1/p')" 90805
 check "wait accounting rows"        "$(make waitcheck 2>&1 | grep -c '^ok')" 72
 check "additivity rows"             "$(make additive 2>&1 | grep -c '^ok')" 36
 

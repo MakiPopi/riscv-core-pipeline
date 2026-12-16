@@ -13,8 +13,8 @@ for cfg in "1 1 1 0 0 -" "2 2 3 3 0 -" "4 2 0 3 0 -" "6 3 2 1 0 -" "1 1 1 2 1 -"
   echo "== $args =="
   make -s programs $args > /tmp/cc_programs.txt 2>&1
   make -s cosim $args > /tmp/cc_cosim.txt 2>&1
-  f1=$(make fuzz $args FUZZ_COUNT=100 2>&1 | tail -1)
-  f2=$(make fuzz $args FUZZ_COUNT=100 FUZZ_M=m 2>&1 | tail -1)
+  f1=$(make fuzz $args FUZZ_COUNT=100 2>&1 | grep '^FUZZ' | tail -1)
+  f2=$(make fuzz $args FUZZ_COUNT=100 FUZZ_M=m 2>&1 | grep '^FUZZ' | tail -1)
   p=$(grep -c '^PASS' /tmp/cc_programs.txt)
   c=$(grep -c '^COSIM PASS' /tmp/cc_cosim.txt)
   echo "   programs $p/12, cosim $c/12"
