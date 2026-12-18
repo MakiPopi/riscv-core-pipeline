@@ -27,7 +27,6 @@ measured with cycle accounting that attributes every lost cycle to a cause.
 - [x] Data cache size sweeps and a conflict kernel (`bench_conflict`)
 - [x] Set-associative write-back data cache (1, 2 and 4 ways, true LRU), tested with a conflict kernel
 - [x] Final summary (`docs/summary.md`) and a one-command regression (`make regress`)
-- [ ] If continued: CSRs and exceptions with the riscv-tests suite, CoreMark, FPGA synthesis for area and Fmax
 - [ ] riscv-tests, CoreMark/Dhrystone
 - [ ] CSRs and exceptions
 - [ ] Stretch: superscalar / out-of-order, FPGA synthesis
@@ -69,12 +68,12 @@ Memory latency (extra cycles per access, instruction and data), pipeline IPC:
 | bench_mix_m | 237,452 | 126,902 |
 | test_alu (straight-line code) | 702 | 1,153 |
 
-  Loops get within a percent of their zero-latency time, but code that runs once gets slower, because a whole line is
+  Loops get within 0.4% to 1.3% of their zero-latency time, but code that runs once gets slower, because a whole line is
   filled before its first word is used. A 4 KB loop in a 1 KiB cache is 25% slower than no cache (80,356 against 64,186
   cycles) and 3.2x faster once the cache holds it (20,116); line size does not help with this memory, because every word
   costs the same to fetch. The word-granular fill (`ICACHE_FILL=1`) removes the penalty: the loop costs 64,186 cycles in a
   small cache (the same as no cache) and 19,096 in a big one, and the straight-line `test_alu` 702 (the same as no cache). With a burst-mode memory (latency 3, burst latency 0) the
-  whole-line fill wins everywhere: the loop costs 38,255 cycles in a small cache with 8-word lines (40% fewer than no
+  whole-line fill (with lines of 4 words or more) wins everywhere: the loop costs 38,255 cycles in a small cache with 8-word lines (40% fewer than no
   cache) and 17,465 in a big one, and `test_alu` 552 (21% fewer). The best line size depends on the burst latency B: for
   `test_alu` it is 32 words at B = 0, 16 at B = 1 and 2 at B = 2, and from B = 1 on, run-once branchy code is slower with
   a line fill than without a cache. A write-through data cache (1 KiB, data latency 3) hits 97% to 99% of the loads of
@@ -82,8 +81,8 @@ Memory latency (extra cycles per access, instruction and data), pipeline IPC:
   A write-back cache removes it: `bench_sort` takes 31,411 cycles, 3 more than with no memory latency at all (write-through
   44,152, no cache 56,866), and `bench_calls` 111,430 against 160,067 and 209,336. Write-back loses when the working set
   exceeds the cache (`bench_sieve`, 512 B: 27,398 cycles against 25,243 with no cache), and a direct-mapped cache fails on two
-  arrays of 256 B (512 B in all) that sit one cache size apart (`bench_conflict`, write-through: no gain at 1 KiB, nearly none
-  lost at 2 KiB). A 2-way or 4-way
+  arrays of 256 B (512 B in all) that sit one cache size apart (`bench_conflict`: at 1 KiB it takes 15,506 cycles with write-through,
+  the no-cache figure, and 15,634 with write-back; at 2 KiB 9,746 and 8,978). A 2-way or 4-way
   cache of 512 B removes that conflict entirely (8,978 cycles, no memory reads), but associativity does not help when the
   working set exceeds the cache: `bench_sieve` at 512 B is 1.9% slower with two ways.
 - An offline model fed with the programs' branch traces predicted the hardware's redirect counts (the trace-derived
@@ -108,18 +107,18 @@ Details, caveats and the guesses that turned out wrong: `docs/design-notes.md`.
 
 ## Layout
     rtl/       SystemVerilog: alu, regfile, decoder, branch_cmp, lsu, mem, core (single-cycle), core_pipe,
-               bpred, btb, ras, muldiv, soc_top, packages
+               bpred, btb, ras, muldiv, icache, dcache, dcache_wb, soc_top, packages
     tb/        Verilator C++ testbenches (one per module, plus the SoC harness)
     sw/        test programs and benchmark kernels, startup code, linker script
     scripts/   bin2mem.py, cosim.py, fuzz.py, gen_random.py, gen_muldiv_test.py, bp_sim.py, perf_table.py,
                unit.sh, check_wait.py, check_additive.py, cachecheck.sh, icache_report.py, icache_sweep.py,
-               gen_bigloop.py, dcachecheck.sh, dcache_report.py, mutate.py, dcache_sweep.py, gen_conflict.py
-    docs/      design notes
+               gen_bigloop.py, dcachecheck.sh, dcache_report.py, mutate.py, dcache_sweep.py, gen_conflict.py, regress.sh
+    docs/      summary.md (one page), design-notes.md (details, tables, mistakes)
 
 ## Requirements
 Verilator 5.x, a C++ compiler, Python 3, the RISC-V binutils and gcc (on Ubuntu: `binutils-riscv64-unknown-elf`,
 `gcc-riscv64-unknown-elf`), and Spike built from riscv-software-src/riscv-isa-sim (run
-`git submodule update --init --recursive` in the clone first).
+`git submodule update --init --recursive` in the Spike clone before building it).
 
 ## Usage
     make test            # unit testbenches for every module
@@ -136,7 +135,7 @@ Verilator 5.x, a C++ compiler, Python 3, the RISC-V binutils and gcc (on Ubuntu:
     make icache-report   # what the cache saves, against its miss counts
     python3 scripts/icache_sweep.py 3 bench_bigloop test_alu   # cache size x line size sweep (slow)
     # SWEEP_SIZES, SWEEP_LINES, IMEM_BURST and ICACHE_FILL select what is swept
-    make dcachecheck     # programs, Spike, fuzzers and the exact wait identity with the data cache in ten configurations (both write policies)
+    make dcachecheck     # programs, Spike, fuzzers and the exact wait identity with the data cache in fourteen configurations (both write policies, 1 to 4 ways)
     python3 scripts/dcache_report.py 3 6 2   # what the data cache saves, with exact checks (slow)
     python3 scripts/dcache_sweep.py 3 bench_mix_m bench_conflict   # data cache size sweep (slow)
     # SWEEP_WAYS=2 sweeps the associativity of the write-back cache

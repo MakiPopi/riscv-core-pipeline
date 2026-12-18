@@ -2,9 +2,9 @@
 
 State of the project: an RV32IM core in two versions (a single-cycle baseline, and a 5-stage pipeline with branch
 prediction, a return-address stack and an iterative multiply/divide unit), checked against Spike with directed programs
-and a fuzzer, with cycle accounting and measurements on five benchmark kernels. Memory latency is configurable (instruction and data separately), with a direct-mapped instruction cache; the data cache
-is next. Tags: v0.1 single-cycle, v0.2 pipeline, v0.3 predictor, v0.4 return stack, v0.5 M extension, v0.6 memory
-latency, v0.7 instruction cache, v0.8 word-granular fill, v0.9 burst-mode memory, v0.10 line-size sweep, v0.11 data cache, v0.12 write-back data cache, v0.13 data cache sweeps, v0.14 associativity, v1.0 final, v1.0.1 documentation correction.
+and a fuzzer, with cycle accounting and measurements on five benchmark kernels. Memory latency is configurable (instruction and data separately), with direct-mapped instruction caches and write-through or write-back data caches (1, 2 or 4 ways).
+Tags: v0.1 single-cycle, v0.2 pipeline, v0.3 predictor, v0.4 return stack, v0.5 M extension, v0.6 memory
+latency, v0.7 instruction cache, v0.8 word-granular fill, v0.9 burst-mode memory, v0.10 line-size sweep, v0.11 data cache, v0.12 write-back data cache, v0.13 data cache sweeps, v0.14 associativity, v1.0 final, v1.0.1 and v1.0.2 documentation corrections.
 
 ## 1. Architecture
 
@@ -136,10 +136,10 @@ the all-zeros value. Traps travel with the instruction and are reported in WB.
   (instruction/data; `make waitcheck`), the wait accounting is checked exactly (data-wait = latency x memory
   accesses), and with instruction fetch at 0 a data latency L must add exactly L cycles per access (`make additive`).
 - **Instruction cache:** `make cachecheck` runs all programs, Spike and both fuzzers with the cache in ten configurations (both fill policies, with and without a burst-mode memory)
-  (tiny to 4 KiB, latencies 0 to 3); the results must not change and the fuzz totals must equal those without a cache.
+  (tiny to 2 KiB, latencies 0 to 3); the results must not change and the fuzz totals must equal those without a cache.
   `make icache-report` checks the cost of the fills against their formula, which no functional test can.
-- **Data cache:** `make dcachecheck` runs all programs, Spike, both fuzzers and the exact identity data-wait = latency x
-  (stores + load misses) in fourteen configurations (both write policies, 1, 2 and 4 ways, with and without the instruction cache, data latencies 1 to
+- **Data cache:** `make dcachecheck` runs all programs, Spike, both fuzzers and the exact wait identity of the policy (write-through: data-wait = latency x
+  (stores + load misses); write-back: see the next bullet) in fourteen configurations (both write policies, 1, 2 and 4 ways, with and without the instruction cache, data latencies 1 to
   5), and
   `make additive DCACHE=1` checks that, with instruction fetch at 0, a data latency L adds exactly L cycles per store and
   load miss (36 rows).
@@ -152,8 +152,11 @@ the all-zeros value. Traps travel with the instruction and are reported in WB.
   ways, and directed sequences: free ways are filled first, a hit makes a line the most recently used, and a dirty LRU line
   is written back when it is replaced. The random address pool grows with the ways (more lines per set than ways), or the
   cache never replaces anything.
+- **Regression:** `make regress` (quick) runs lint, the unit tests, programs, Spike co-simulation, both fuzzers, wait accounting,
+  additivity and the seven default cycle counts against the expected values of the release; `make regress-full` adds
+  `cachecheck` and `dcachecheck`. The v1.0 tag was verified with the full run and with a quick run in a fresh clone.
 - **External checks:** the decoder's opcode/funct tables against the Cornell CS 3410 reference; the hand-assembled
-  `first_loop.mem` and the M encodings against the assembler. The other hand-written words in `decoder_tb.cpp` were not
+  `first_loop.mem` (since deleted; `first_loop.S` replaced it) and the M encodings against the assembler. The other hand-written words in `decoder_tb.cpp` were not
   individually cross-checked (programs and Spike cover them indirectly).
 - **Mutation checks.** A fault planted in the RTL must make the intended test fail:
 
@@ -222,7 +225,7 @@ original cause, so `cycles = instructions + sum of bubbles` holds by constructio
 must be 0, and `fill`, which must be 4). As an independent check the event counters (`perf_stall`, `perf_flush`,
 `perf_mdstall`) are compared with the bubble counts: while nothing waits for memory, load-use = stalls, flush = 2 x
 redirects and mul/div = holds (`crosscheck=OK`); with waits it prints `n/a`, since a flush that finds an empty slot loses
-less than two cycles. With memory waits, data-wait = latency x retired loads and stores, exactly. The single-cycle core
+less than two cycles. With memory waits and no data cache, data-wait = latency x retired loads and stores, exactly (the cache identities are in 4.11 and 4.12). The single-cycle core
 has IPC 1.000 everywhere.
 
 - The hand-written tests are mostly taken branches (IPC 0.5-0.7) and are not representative.
@@ -363,7 +366,7 @@ misses are line fills started, as a percentage of the accepted fetches (`make ic
 | test_muldiv | 36,403 | 52,296 | 36,582 | 16 | 0.21 |
 | bench_mix_m | 126,391 | 237,452 | 126,902 | 82 | 0.20 |
 
-- Loops: the cache brings the kernels to within 0.2% to 1% of their zero-latency times (`bench_sort` 3.4x faster than
+- Loops: the cache brings the kernels to within 0.4% to 1.3% of their zero-latency times (`bench_sieve` +1.26%, `bench_collatz` +1.04%) (`bench_sort` 3.4x faster than
   without a cache, `bench_calls` 3.9x).
 - Straight-line code is slower with the cache than without: the four test programs take 61% to 75% more cycles
   (`test_alu` 702 -> 1,153). A fill of N words costs N x (L + 1) cycles and the words are then accepted one per cycle,
@@ -753,6 +756,14 @@ bytes, so the sets per way shrink as the ways grow. Cycles (memory reads started
   the directory messages off. I merged to `main` before that run passed; v1.0 was tagged only after the quick regression, the
   full regression and a fresh-clone regression all passed.
 
+- The v1.0.1 correction of the `bench_conflict` array size introduced a new imprecision in the README (it applied "nearly none
+  lost at 2 KiB" to write-through, which still loses 771 cycles there). A second read-through of the three documents against
+  the recorded runs (v1.0.2) also found: a stale "the data cache is next" in the notes' introduction, `dcachecheck` described
+  with ten configurations instead of fourteen, a loop range of "0.2% to 1%" that is really 0.4% to 1.3%, "tiny to 4 KiB" for a
+  largest cache of 2 KiB, a layout list without the cache modules, and a cleanup item that was already done. The numbers in the
+  tables were right; the sentences around them were not. Reading prose against the data is a check of its own, so I recomputed
+  every percentage I could.
+
 ## 6. Open items
 - Data cache: a whole-line fill with a burst-capable data port (both data caches fetch one word at a time); associativity for
   the write-through cache and the instruction cache; replacement policies other than LRU (LRU is the worst case for a loop a
@@ -764,4 +775,3 @@ bytes, so the sets per way shrink as the ways grow. Cycles (memory reads started
 - Unconfirmed explanations above (gshare vs model, return-stack depth, the 109 unattributed redirects, the gshare
   history length) and a `make perfcheck` that fails when a redirect count changes.
 - Area and clock estimates (FPGA synthesis) to complete the multiplier/divider and predictor trade-offs.
-- Cleanup: remove `sw/first_loop.mem` and the `run-first` Makefile target.
