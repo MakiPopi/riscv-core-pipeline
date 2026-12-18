@@ -118,7 +118,8 @@ Details, caveats and the guesses that turned out wrong: `docs/design-notes.md`.
 ## Requirements
 Verilator 5.x, a C++ compiler, Python 3, the RISC-V binutils and gcc (on Ubuntu: `binutils-riscv64-unknown-elf`,
 `gcc-riscv64-unknown-elf`), and Spike built from riscv-software-src/riscv-isa-sim (run
-`git submodule update --init --recursive` in the Spike clone before building it).
+`git submodule update --init --recursive` in the Spike clone before building it). `spike` and the `riscv64-unknown-elf-*` tools must be on the `PATH` (`scripts/cosim.py` runs
+`spike` by name; here Spike is installed in `~/riscv/bin`, so `export PATH=$HOME/riscv/bin:$PATH`).
 
 ## Usage
     make test            # unit testbenches for every module
