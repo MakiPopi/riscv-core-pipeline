@@ -1,8 +1,9 @@
 # Summary
 
 A cycle-accurate SystemVerilog model of an in-order RV32IM core, built step by step. It is checked against Spike and against
-independent C++ models, and it is used to measure what each microarchitectural feature is worth. Everything here is
-reproducible from this repository (`make regress`); the details, every table and every mistake are in
+independent C++ models, and it is used to measure what each microarchitectural feature is worth. Every number here comes from a script in
+this repository (`make regress` checks the functional results and the default cycle counts; the sweep scripts regenerate the
+tables); the details, every table and every mistake are in
 [design-notes.md](design-notes.md).
 
 ## What was built
@@ -24,7 +25,7 @@ reproducible from this repository (`make regress`); the details, every table and
 
 ## Main findings
 Cycles are measured on the programs in `sw/`; a latency is extra cycles per memory access.
-1. **Branch handling.** On the five branchy kernels, predict-not-taken reaches IPC 0.60 to 0.80 and gshare with a return stack
+1. **Branch handling.** On the five branchy programs (four kernels and `bench_ras_stress`), predict-not-taken reaches IPC 0.60 to 0.80 and gshare with a return stack
    0.86 to 0.98. A bimodal predictor is slower than no prediction on the call-heavy kernel (0.796 against 0.802, `bench_calls`);
    gshare gets 0.845 and the return stack lifts it to 0.976 (+15%).
 2. **Multiply/divide.** Divides dominate: on `bench_mix_m` 81.5% of the multiply/divide stall cycles are divides at 4 and 2
@@ -37,9 +38,9 @@ Cycles are measured on the programs in `sw/`; a latency is extra cycles per memo
 4. **Instruction cache.** A 1 KiB cache at latency 3 brings `bench_sort` from 108,500 to 31,662 cycles (3.4 times) and
    `bench_calls` from 437,234 to 111,859. But a whole-line fill makes code that runs once 61% to 75% slower than no cache
    (`test_alu` 702 to 1,153). A word-granular fill is never slower than no cache. With a burst-capable memory the line fill wins
-   (`test_alu` 622, a loop 38,255 against 64,186), but the best line size shrinks as the burst latency approaches the access
+   (with 4-word lines `test_alu` takes 622 cycles against 702 without a cache; with 8-word lines a loop takes 38,255 against 64,186), but the best line size shrinks as the burst latency approaches the access
    latency (`test_alu`: 32, 16 and 2 words at burst latency 0, 1 and 2), and at burst latency 2 a line fill is slower than no
-   cache on fully used lines.
+   cache on code that is not reused (a loop larger than the cache).
 5. **Data cache.** Write-through removes only the loads' share of the data wait: `bench_sort` 56,866 cycles (no cache), 44,152
    (write-through), 31,411 (write-back, 3 cycles above a memory without latency); `bench_calls` 209,336, 160,067 and 111,430.
    Write-back with allocate can lose when the working set exceeds the cache: `bench_sieve` at 512 B takes 27,398 cycles against
@@ -61,7 +62,7 @@ Cycles are measured on the programs in `sw/`; a latency is extra cycles per memo
 - A mutation of the pipeline's operand re-capture passed at equal instruction and data latency; it needed a fast fetch with a slow
   data access to be reachable.
 - The first data cache was incoherent for addresses outside the memory; only an unmapped address in the random test exposed it.
-- Process: the lint rejected three of my mutation designs, and bash history expansion silently skipped two mutations; both are now
+- Process: the lint rejected several of my mutation designs, and bash history expansion silently skipped two mutations; both are now
   guarded.
 
 ## Limits
